@@ -29,6 +29,7 @@ interface CopyBoxSettings {
   borderColor: string;
   radius: number;
   padding: number;
+  outerMargin: number;
   indentWidth: number;
   iconOnHover: boolean;
   clickToCopy: boolean;
@@ -43,6 +44,7 @@ const DEFAULTS: CopyBoxSettings = {
   borderColor: "",
   radius: 8,
   padding: 12,
+  outerMargin: 4,
   indentWidth: 24,
   iconOnHover: false,
   clickToCopy: false,
@@ -403,12 +405,13 @@ class CopyBoxRender extends MarkdownRenderChild {
   }
 
   applySettings(): void {
-    const { fontSize, radius, padding, indentWidth, border, iconOnHover, clickToCopy, showTitle } =
+    const { fontSize, radius, padding, outerMargin, indentWidth, border, iconOnHover, clickToCopy, showTitle } =
       this.plugin.settings;
     applyBoxColors(this.box, this.plugin.settings);
     this.box.style.setProperty("--copy-box-font-size", fontSize ? fontSize + "px" : "");
     this.box.style.setProperty("--copy-box-radius", radius + "px");
     this.box.style.setProperty("--copy-box-padding", padding + "px");
+    this.box.style.setProperty("--copy-box-outer-margin", outerMargin + "px");
     this.box.style.setProperty("--copy-box-indent-width", indentWidth + "px");
     this.box.classList.toggle("copy-box-bordered", border);
     this.box.classList.toggle("copy-box-hover-icon", iconOnHover);
@@ -665,6 +668,9 @@ class CopyBoxSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName("ボックス内の余白").setDesc("0〜32 px").addSlider(slider =>
       slider.setLimits(0, 32, 1).setValue(this.plugin.settings.padding).setDynamicTooltip()
         .onChange(value => this.plugin.updateSetting("padding", value)));
+    new Setting(containerEl).setName("ボックス外側の上下余白").setDesc("0〜32 px").addSlider(slider =>
+      slider.setLimits(0, 32, 1).setValue(this.plugin.settings.outerMargin).setDynamicTooltip()
+        .onChange(value => this.plugin.updateSetting("outerMargin", value)));
     new Setting(containerEl).setName("1段あたりのインデント幅").setDesc("4〜64 px").addSlider(slider =>
       slider.setLimits(4, 64, 1).setValue(this.plugin.settings.indentWidth).setDynamicTooltip()
         .onChange(value => this.plugin.updateSetting("indentWidth", value)));

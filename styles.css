@@ -6,7 +6,7 @@
   min-inline-size: 0;
   max-inline-size: 100%;
   min-block-size: calc(var(--copy-box-control-size) + 2 * var(--copy-box-control-gap));
-  margin-block: 0.4em;
+  margin-block: var(--copy-box-outer-margin, 4px);
   margin-inline-start: min(
     calc(var(--copy-box-indent-width, 24px) * var(--copy-box-indent-level, 0)),
     max(0px, calc(100% - 136px))
@@ -92,6 +92,33 @@
 
 .markdown-source-view.mod-cm6 .cm-embed-block.cm-lang-copybox > .embed-actions {
   inset-inline-end: 36px;
+}
+
+/* Use the Box margin where a paragraph or list meets a rendered Copy Box. */
+.markdown-rendered :is(.el-p, .el-ul, .el-ol):has(+ .el-pre > .block-language-copybox) > :is(p, ul, ol),
+.markdown-rendered :is(p, ul, ol):has(+ .block-language-copybox) {
+  margin-block-end: 0;
+}
+
+.markdown-rendered .el-pre:has(> .block-language-copybox) + :is(.el-p, .el-ul, .el-ol) > :is(p, ul, ol),
+.markdown-rendered .block-language-copybox + :is(p, ul, ol) {
+  margin-block-start: 0;
+}
+
+/* Keep blank lines beside rendered boxes compact until the cursor enters them. */
+.markdown-source-view .cm-line:not(.cm-active):has(> br:only-child):is(
+  .cm-lang-copybox + .cm-line,
+  :has(+ .cm-lang-copybox),
+  :has(+ .HyperMD-codeblock-begin + .cm-lang-copybox)
+) {
+  line-height: 4px;
+}
+
+/* A list fence can leave an extra row that contains only an indentation widget. */
+.markdown-source-view .cm-line.HyperMD-codeblock-begin:not(.cm-active):has(> .cm-hmd-list-indent:only-child):has(+ .cm-lang-copybox) {
+  block-size: 0;
+  padding-block: 0;
+  overflow: hidden;
 }
 
 @media (hover: hover) and (pointer: fine) {

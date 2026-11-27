@@ -4292,6 +4292,7 @@ var DEFAULTS = {
   borderColor: "",
   radius: 8,
   padding: 12,
+  outerMargin: 4,
   indentWidth: 24,
   iconOnHover: false,
   clickToCopy: false,
@@ -4579,11 +4580,12 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     this.box.style.setProperty("--copy-box-indent-level", String(indentLevel(info)));
   }
   applySettings() {
-    const { fontSize, radius, padding, indentWidth, border, iconOnHover, clickToCopy, showTitle } = this.plugin.settings;
+    const { fontSize, radius, padding, outerMargin, indentWidth, border, iconOnHover, clickToCopy, showTitle } = this.plugin.settings;
     applyBoxColors(this.box, this.plugin.settings);
     this.box.style.setProperty("--copy-box-font-size", fontSize ? fontSize + "px" : "");
     this.box.style.setProperty("--copy-box-radius", radius + "px");
     this.box.style.setProperty("--copy-box-padding", padding + "px");
+    this.box.style.setProperty("--copy-box-outer-margin", outerMargin + "px");
     this.box.style.setProperty("--copy-box-indent-width", indentWidth + "px");
     this.box.classList.toggle("copy-box-bordered", border);
     this.box.classList.toggle("copy-box-hover-icon", iconOnHover);
@@ -4812,6 +4814,7 @@ var CopyBoxSettingTab = class extends import_obsidian.PluginSettingTab {
     this.addColorSetting("borderColor", "\u67A0\u7DDA\u8272", "\u67A0\u7DDA\u3092\u30AA\u30F3\u306B\u3059\u308B\u3068\u3001\u9078\u3093\u3060\u8272\u304C\u9069\u7528\u3055\u308C\u307E\u3059\u3002");
     new import_obsidian.Setting(containerEl).setName("\u89D2\u4E38").setDesc("0\u301C32 px").addSlider((slider) => slider.setLimits(0, 32, 1).setValue(this.plugin.settings.radius).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("radius", value)));
     new import_obsidian.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5185\u306E\u4F59\u767D").setDesc("0\u301C32 px").addSlider((slider) => slider.setLimits(0, 32, 1).setValue(this.plugin.settings.padding).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("padding", value)));
+    new import_obsidian.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5916\u5074\u306E\u4E0A\u4E0B\u4F59\u767D").setDesc("0\u301C32 px").addSlider((slider) => slider.setLimits(0, 32, 1).setValue(this.plugin.settings.outerMargin).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("outerMargin", value)));
     new import_obsidian.Setting(containerEl).setName("1\u6BB5\u3042\u305F\u308A\u306E\u30A4\u30F3\u30C7\u30F3\u30C8\u5E45").setDesc("4\u301C64 px").addSlider((slider) => slider.setLimits(4, 64, 1).setValue(this.plugin.settings.indentWidth).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("indentWidth", value)));
     new import_obsidian.Setting(containerEl).setName("\u30B3\u30D4\u30FC\u30A2\u30A4\u30B3\u30F3").addDropdown((dropdown) => dropdown.addOption("always", "\u5E38\u306B\u8868\u793A").addOption("hover", "\u30DE\u30A6\u30B9\u30DB\u30D0\u30FC\u6642\u306B\u8868\u793A").setValue(this.plugin.settings.iconOnHover ? "hover" : "always").onChange((value) => this.plugin.updateSetting("iconOnHover", value === "hover")));
     new import_obsidian.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5168\u4F53\u3092\u30AF\u30EA\u30C3\u30AF\u3057\u3066\u30B3\u30D4\u30FC").addToggle((toggle) => toggle.setValue(this.plugin.settings.clickToCopy).onChange((value) => this.plugin.updateSetting("clickToCopy", value)));

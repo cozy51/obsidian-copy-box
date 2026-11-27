@@ -1,7 +1,7 @@
 {
   "id": "copy-box",
   "name": "Copy Box",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "minAppVersion": "1.15.1",
   "description": "Display and copy literal, multiline text from styled copybox code blocks.",
   "author": "Copy Box contributors",
