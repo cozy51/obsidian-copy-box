@@ -1,0 +1,618 @@
+import { ensureSyntaxTree } from "@codemirror/language";
+import { Prec } from "@codemirror/state";
+import { EditorView, keymap } from "@codemirror/view";
+import type { SyntaxNode } from "@lezer/common";
+import { parser } from "@lezer/markdown";
+import {
+  type Editor,
+  type EditorPosition,
+  editorInfoField,
+  type MarkdownPostProcessorContext,
+  MarkdownRenderChild,
+  MarkdownView,
+  Notice,
+  Plugin,
+  PluginSettingTab,
+  Setting,
+  setIcon,
+  setTooltip,
+} from "obsidian";
+
+interface CopyBoxSettings {
+  background: string;
+  color: string;
+  fontSize: string;
+  border: boolean;
+  radius: number;
+  padding: number;
+  indentWidth: number;
+  iconOnHover: boolean;
+  clickToCopy: boolean;
+  showTitle: boolean;
+}
+
+const DEFAULTS: CopyBoxSettings = {
+  background: "",
+  color: "",
+  fontSize: "",
+  border: false,
+  radius: 8,
+  padding: 12,
+  indentWidth: 24,
+  iconOnHover: false,
+  clickToCopy: false,
+  showTitle: false,
+};
+
+const LINE_ENDING = /\r\n|\r|\n/g;
+const LIST_START = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
+const FENCE_START = /^((?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*)(`{3,}|~{3,})[ \t]*copybox(?=[ \t]|$)(.*)$/;
+const INDENT_ATTRIBUTE = /([ \t]+)indent=(\d+)(?=[ \t]|$)/;
+const MAX_INDENT = 99;
+
+interface CopyBoxFence {
+  opening: EditorPosition;
+  closing: EditorPosition;
+  info: string;
+}
+
+let parsedMarkdown: { text: string; bodyStart: number; tree: ReturnType<typeof parser.parse> } | undefined;
+
+function columns(text: string): number {
+  let width = 0;
+  for (const char of text) {
+    width += char === "\t" ? 4 - (width % 4) : 1;
+  }
+  return width;
+}
+
+function stripIndent(line: string, width: number): string {
+  let index = 0;
+  let consumed = 0;
+  while (consumed < width && (line[index] === " " || line[index] === "\t")) {
+    consumed += line[index] === "\t" ? 4 - (consumed % 4) : 1;
+    index++;
+  }
+  return " ".repeat(Math.max(0, consumed - width)) + line.slice(index);
+}
+
+function encodeLineEndings(text: string): { lines: string[]; info: string } {
+  const endings = text.match(LINE_ENDING) ?? [];
+  let info = "";
+  if (endings.some(ending => ending !== "\n")) {
+    if (endings.every(ending => ending === "\r\n")) {
+      info = " eol=crlf";
+    } else if (endings.every(ending => ending === "\r")) {
+      info = " eol=cr";
+    } else {
+      const codes = endings.map(ending => ending === "\n" ? "0" : ending === "\r\n" ? "1" : "2");
+      info = " eol=" + codes.join("");
+    }
+  }
+  return { lines: text.split(LINE_ENDING), info };
+}
+
+function restoreLineEndings(text: string, info: string): string {
+  const eol = info.trim().match(/(?:^|\s)eol=(crlf|cr|[012]+)(?=\s|$)/)?.[1];
+  if (eol === "crlf") return text.replace(/\n/g, "\r\n");
+  if (eol === "cr") return text.replace(/\n/g, "\r");
+  if (!eol || eol.length !== (text.match(/\n/g)?.length ?? 0)) return text;
+  let index = 0;
+  const endings = ["\n", "\r\n", "\r"];
+  return text.replace(/\n/g, () => endings[Number(eol[index++])]);
+}
+
+function indentLevel(info: string): number {
+  return Math.min(MAX_INDENT, Number(INDENT_ATTRIBUTE.exec(info)?.[2] ?? 0));
+}
+
+function fenceOptions(markdown: string): string {
+  if (!markdown.includes("indent=") && !markdown.includes("eol=")) return "";
+  return markdown.split(LINE_ENDING).flatMap(line => {
+    const opening = FENCE_START.exec(line);
+    return opening ? [opening[3]] : [];
+  }).join("\n");
+}
+
+function fencedNodeAt(markdown: string, offset: number): { node: SyntaxNode; bodyStart: number } | null {
+  if (parsedMarkdown?.text !== markdown) {
+    const bodyStart = /^---[ \t]*\n(?:[^\n]*\n)*?---[ \t]*(?:\n|$)/.exec(markdown)?.[0].length ?? 0;
+    parsedMarkdown = { text: markdown, bodyStart, tree: parser.parse(markdown.slice(bodyStart)) };
+  }
+  const { tree, bodyStart } = parsedMarkdown;
+  if (offset < bodyStart) return null;
+
+  let node = tree.resolveInner(offset - bodyStart, 1);
+  while (node.name !== "FencedCode" && node.parent) node = node.parent;
+  return node.name === "FencedCode" ? { node, bodyStart } : null;
+}
+
+function setListMargin(container: HTMLElement, markdown: string, offset: number): void {
+  let depth = 0;
+  let ancestor = fencedNodeAt(markdown, offset)?.node.parent;
+  while (ancestor) {
+    if (ancestor.name === "ListItem") depth++;
+    ancestor = ancestor.parent;
+  }
+  // Obsidian offsets first-level list items by 3ch and uses --list-indent for descendants.
+  const margin = depth ? `calc(3ch + var(--list-indent, 2em) * ${depth - 1})` : "";
+  container.style.setProperty("--copy-box-list-margin", margin);
+}
+
+function findCopyBoxFence(editor: Editor, wholeSelection: boolean): CopyBoxFence | null {
+  const selected = editor.somethingSelected();
+  if ((wholeSelection && !selected) || editor.listSelections().length !== 1) return null;
+  const from = editor.getCursor("from");
+  const openingLine = FENCE_START.exec(editor.getLine(from.line));
+  if (selected && (!openingLine || from.ch > openingLine[1].length)) return null;
+
+  // Locate real fences inside their Markdown containers, including nested lists.
+  const probe = openingLine ? { line: from.line, ch: openingLine[1].length + 1 } : from;
+  const fence = fencedNodeAt(editor.getValue(), editor.posToOffset(probe));
+  if (!fence) return null;
+  const { node, bodyStart } = fence;
+  const marks = node.getChildren("CodeMark");
+  if (marks.length !== 2) return null;
+
+  const opening = editor.offsetToPos(marks[0].from + bodyStart);
+  const closing = editor.offsetToPos(marks[1].to + bodyStart);
+  const line = FENCE_START.exec(editor.getLine(opening.line));
+  if (!line || line[1].length !== opening.ch) return null;
+
+  if (selected) {
+    const to = editor.getCursor("to");
+    const includesEnd = (to.line === closing.line && to.ch >= closing.ch) ||
+      (to.line === closing.line + 1 && to.ch === 0);
+    if (from.line !== opening.line || !includesEnd) return null;
+  }
+  return { opening, closing, info: line[3] };
+}
+
+function changeIndent(editor: Editor, box: CopyBoxFence, step: number): void {
+  const level = indentLevel(box.info);
+  const next = Math.max(0, Math.min(MAX_INDENT, level + step));
+  if (next === level) return;
+
+  let info: string;
+  if (INDENT_ATTRIBUTE.test(box.info)) {
+    info = box.info.replace(INDENT_ATTRIBUTE, next ? "$1indent=" + next : "");
+  } else {
+    info = box.info.replace(/[ \t]*$/, trailing => " indent=" + next + trailing);
+  }
+  const line = box.opening.line;
+  const end = editor.getLine(line).length;
+  const selection = editor.somethingSelected()
+    ? { from: editor.getCursor("anchor"), to: editor.getCursor("head") }
+    : undefined;
+  editor.transaction({
+    changes: [{ from: { line, ch: end - box.info.length }, to: { line, ch: end }, text: info }],
+    selection,
+  });
+}
+
+function indentSelectedBox(view: EditorView, step: number): boolean {
+  if (view.state.selection.ranges.length !== 1 || view.state.selection.main.empty) return false;
+  const editor = view.state.field(editorInfoField, false)?.editor;
+  if (!editor) return false;
+  const box = findCopyBoxFence(editor, true);
+  if (!box) return false;
+
+  // Obsidian comments use %% and are outside CommonMark.
+  const offset = editor.posToOffset(box.opening) + 1;
+  const token = ensureSyntaxTree(view.state, offset, 25)?.resolveInner(offset, 1);
+  if (token?.name.split("_").includes("comment")) return false;
+  changeIndent(editor, box, step);
+  return true;
+}
+
+function listContinuationIndent(editor: Editor, line: number, indent: string): string {
+  const width = columns(indent);
+  if (width === 0) return "";
+
+  for (let index = line - 1; index >= 0; index--) {
+    const previous = editor.getLine(index);
+    if (!previous.trim()) continue;
+
+    const item = LIST_START.exec(previous);
+    if (item && columns(item[1]) < width && columns(item[0]) <= width) {
+      const contentWidth = columns(item[0]);
+      // A fence may be indented up to three columns relative to the list item.
+      return width < contentWidth + 4 ? indent : " ".repeat(contentWidth);
+    }
+    if (columns(previous.match(/^[ \t]*/)?.[0] ?? "") < width) break;
+  }
+
+  return width < 4 ? indent : "";
+}
+
+function insertCopyBox(editor: Editor, text: string): void {
+  const from = editor.getCursor("from");
+  const to = editor.getCursor("to");
+  const original = editor.getLine(from.line);
+  const before = original.slice(0, from.ch);
+  const after = editor.getLine(to.line).slice(to.ch);
+  const list = LIST_START.exec(before);
+  const addListSpace = list && !/[ \t]$/.test(list[0]) ? " " : "";
+  const selected = editor.somethingSelected();
+  const leading = before.match(/^[ \t]*/)?.[0] ?? "";
+  const indent = list
+    ? " ".repeat(columns(list[0] + addListSpace))
+    : listContinuationIndent(editor, from.line, leading);
+
+  let replaceFrom = from;
+  let replaceTo = to;
+  let openingPrefix = "\n" + indent;
+  let closingSuffix = after ? "\n" + indent : "";
+
+  if (before === leading) {
+    // Replace the opening line's indentation with the fence's indentation.
+    replaceFrom = { line: from.line, ch: 0 };
+    openingPrefix = indent;
+    if (from.line === to.line && !original.trim() && !selected) {
+      replaceTo = { line: to.line, ch: original.length };
+      closingSuffix = "";
+    } else if (after.startsWith(" ") || after.startsWith("\t")) {
+      closingSuffix = "\n";
+    }
+  } else if (list && before === list[0] && (selected || !after.trim())) {
+    openingPrefix = addListSpace;
+  }
+  if (!closingSuffix && to.line === editor.lineCount() - 1) {
+    // Leave a cursor position outside the fence in Live Preview.
+    closingSuffix = "\n";
+  }
+
+  // The fence must be longer than any run of backticks in the payload.
+  let fenceWidth = 3;
+  for (const match of text.matchAll(/`+/g)) fenceWidth = Math.max(fenceWidth, match[0].length + 1);
+  const fence = "`".repeat(fenceWidth);
+  const { lines, info } = encodeLineEndings(text);
+  const body = lines.map(line => indent + line).join("\n");
+  const replacement = openingPrefix + fence + "copybox" + info + "\n" + body +
+    "\n" + indent + fence + closingSuffix;
+
+  editor.replaceRange(replacement, replaceFrom, replaceTo);
+  const firstContentLine = from.line + (openingPrefix.startsWith("\n") ? 2 : 1);
+  editor.setCursor({ line: firstContentLine, ch: indent.length });
+  editor.focus();
+}
+
+class CopyBoxRender extends MarkdownRenderChild {
+  private box!: HTMLDivElement;
+  private button!: HTMLButtonElement;
+  private title!: HTMLDivElement;
+
+  constructor(
+    containerEl: HTMLElement,
+    private readonly plugin: CopyBoxPlugin,
+    private readonly text: string,
+    private info: string,
+    readonly sourcePath: string,
+    readonly relativeLine: number,
+  ) {
+    super(containerEl);
+  }
+
+  onload(): void {
+    this.box = this.containerEl.createDiv({ cls: "copy-box" });
+    this.box.style.setProperty("--copy-box-indent-level", String(indentLevel(this.info)));
+    this.title = this.box.createDiv({ cls: "copy-box-title", text: "Copy Box" });
+    this.button = this.box.createEl("button", {
+      cls: "copy-box-button",
+      attr: { type: "button", "aria-label": "テキストをコピー" },
+    });
+    setIcon(this.button, "copy");
+    setTooltip(this.button, "テキストをコピー");
+
+    const content = this.box.createDiv({ cls: "copy-box-text" });
+    content.textContent = this.text;
+
+    this.registerDomEvent(this.button, "click", event => {
+      event.stopPropagation();
+      void this.copy();
+    });
+    this.registerDomEvent(this.box, "click", () => {
+      if (!this.plugin.settings.clickToCopy) return;
+      const selection = this.box.ownerDocument.getSelection();
+      if (selection && !selection.isCollapsed &&
+          ((selection.anchorNode && this.box.contains(selection.anchorNode)) ||
+           (selection.focusNode && this.box.contains(selection.focusNode)))) return;
+      void this.copy();
+    });
+
+    this.plugin.rendered.add(this);
+    this.applySettings();
+  }
+
+  onunload(): void {
+    this.plugin.rendered.delete(this);
+    this.box?.remove();
+  }
+
+  updateFenceOptions(info: string): void {
+    if (info === this.info) return;
+    this.info = info;
+    this.box.style.setProperty("--copy-box-indent-level", String(indentLevel(info)));
+  }
+
+  applySettings(): void {
+    const { background, color, fontSize, radius, padding, indentWidth, border, iconOnHover, clickToCopy, showTitle } =
+      this.plugin.settings;
+    this.box.style.setProperty("--copy-box-background", background);
+    this.box.style.setProperty("--copy-box-color", color);
+    this.box.style.setProperty("--copy-box-font-size", fontSize ? fontSize + "px" : "");
+    this.box.style.setProperty("--copy-box-radius", radius + "px");
+    this.box.style.setProperty("--copy-box-padding", padding + "px");
+    this.box.style.setProperty("--copy-box-indent-width", indentWidth + "px");
+    this.box.classList.toggle("copy-box-bordered", border);
+    this.box.classList.toggle("copy-box-hover-icon", iconOnHover);
+    this.box.classList.toggle("copy-box-clickable", clickToCopy);
+    this.title.hidden = !showTitle;
+  }
+
+  private async copy(): Promise<void> {
+    try {
+      const clipboard = this.box.ownerDocument.defaultView?.navigator.clipboard;
+      if (!clipboard) throw new Error("Clipboard unavailable");
+      await clipboard.writeText(restoreLineEndings(this.text, this.info));
+      new Notice("コピーしました");
+    } catch {
+      new Notice("コピーできませんでした。クリップボードへのアクセスを確認してください。");
+    }
+  }
+}
+
+export default class CopyBoxPlugin extends Plugin {
+  settings: CopyBoxSettings = { ...DEFAULTS };
+  readonly rendered = new Set<CopyBoxRender>();
+  private readonly previewOptions = new Map<string, string>();
+  private saveQueue = Promise.resolve();
+
+  async onload(): Promise<void> {
+    this.settings = { ...DEFAULTS, ...await this.loadData() };
+
+    // In reading view and rendered list sections, Obsidian has already removed
+    // container indentation from the generated <code> element.
+    this.registerMarkdownPostProcessor((root, context) => {
+      const blocks = root.querySelectorAll<HTMLElement>("pre > code.language-copybox");
+      if (!blocks.length) return;
+
+      const section = context.getSectionInfo(root);
+      const lines = section?.text.split(LINE_ENDING);
+      if (section && !this.previewOptions.has(context.sourcePath)) {
+        this.previewOptions.set(context.sourcePath, fenceOptions(section.text));
+      }
+      for (const code of blocks) {
+        const pre = code.parentElement;
+        if (!pre) continue;
+        const relativeLine = Number(code.dataset.line ?? 0);
+        const line = lines?.[(section?.lineStart ?? 0) + relativeLine];
+        const info = FENCE_START.exec(line ?? "")?.[3] ?? "";
+        const source = (code.textContent ?? "").replace(/\n$/, "");
+
+        const container = root.ownerDocument.createElement("div");
+        container.className = "block-language-copybox";
+        pre.replaceWith(container);
+        this.render(context, container, source, info, relativeLine);
+      }
+    }, -100);
+
+    // Live Preview also calls the code block processor directly for its widgets.
+    this.registerMarkdownCodeBlockProcessor("copybox", (source, container, context) => {
+      const section = context.getSectionInfo(container);
+      const lines = section?.text.split(LINE_ENDING);
+      const start = section?.lineStart ?? -1;
+      const opening = FENCE_START.exec(lines?.[start] ?? "");
+      if (opening && lines && section) {
+        const raw = lines.slice(start + 1, section.lineEnd).join("\n");
+        if (opening[1] && !opening[1].includes(">")) {
+          const width = columns(opening[1]);
+          const offset = lines.slice(0, start).reduce((sum, line) => sum + line.length + 1, 0);
+          setListMargin(container, section.text.replace(/\r\n?/g, "\n"), offset + opening[1].length + 1);
+          if (raw === source) {
+            source = source.split("\n").map(line => stripIndent(line, width)).join("\n");
+          }
+        }
+      }
+      this.render(context, container, source, opening?.[3] ?? "");
+    });
+
+    this.addCommand({
+      id: "insert",
+      name: "空のボックスを挿入",
+      editorCallback: editor => insertCopyBox(editor, ""),
+    });
+    this.addCommand({
+      id: "convert-selection",
+      name: "選択テキストをボックスに変換",
+      editorCheckCallback: (checking, editor) => {
+        if (!editor.somethingSelected()) return false;
+        if (!checking) insertCopyBox(editor, editor.getSelection());
+        return true;
+      },
+    });
+    this.addCommand({
+      id: "insert-clipboard",
+      name: "クリップボードからボックスを作成",
+      editorCallback: editor => { void this.insertClipboard(editor); },
+    });
+    this.addCommand({
+      id: "select-box",
+      name: "ボックス全体を選択",
+      editorCheckCallback: (checking, editor) => {
+        const box = findCopyBoxFence(editor, false);
+        if (!box) return false;
+        if (!checking) editor.setSelection(box.opening, box.closing);
+        return true;
+      },
+    });
+    for (const step of [1, -1]) {
+      this.addCommand({
+        id: step === 1 ? "indent" : "outdent",
+        name: step === 1 ? "ボックスを1段右に移動" : "ボックスを1段左に移動",
+        editorCheckCallback: (checking, editor) => {
+          const box = findCopyBoxFence(editor, false);
+          if (!box) return false;
+          if (!checking) changeIndent(editor, box, step);
+          return true;
+        },
+      });
+    }
+    this.registerEditorExtension([
+      Prec.highest(keymap.of([
+        { key: "Tab", run: view => indentSelectedBox(view, 1) },
+        { key: "Shift-Tab", run: view => indentSelectedBox(view, -1) },
+      ])),
+      EditorView.updateListener.of(update => {
+        if (update.docChanged || update.selectionSet || update.viewportChanged) {
+          this.syncLiveOptions(update.view);
+        }
+      }),
+    ]);
+
+    // Reading view can reuse the same rendered HTML when only fence options change.
+    this.registerEvent(this.app.workspace.on("editor-change", (editor, info) => {
+      if (info instanceof MarkdownView && fenceOptions(info.data) !== fenceOptions(editor.getValue())) {
+        info.previewMode.rerender(true);
+      }
+    }));
+    this.registerEvent(this.app.metadataCache.on("changed", (file, markdown) => {
+      const previous = this.previewOptions.get(file.path);
+      if (previous === undefined) return;
+      const next = fenceOptions(markdown);
+      if (previous === next) return;
+      this.previewOptions.set(file.path, next);
+      for (const { view } of this.app.workspace.getLeavesOfType("markdown")) {
+        if (view instanceof MarkdownView && view.file === file && view.getMode() === "preview") {
+          view.previewMode.rerender(true);
+        }
+      }
+    }));
+
+    this.addSettingTab(new CopyBoxSettingTab(this));
+  }
+
+  updateSetting<K extends keyof CopyBoxSettings>(key: K, value: CopyBoxSettings[K]): void {
+    this.settings[key] = value;
+    for (const box of this.rendered) box.applySettings();
+    const snapshot = { ...this.settings };
+    this.saveQueue = this.saveQueue.then(async () => {
+      try {
+        await this.saveData(snapshot);
+      } catch {
+        new Notice("Copy Box の設定を保存できませんでした。");
+      }
+    });
+  }
+
+  private render(context: MarkdownPostProcessorContext, container: HTMLElement, source: string,
+    info: string, relativeLine = 0): void {
+    context.addChild(new CopyBoxRender(container, this, source, info, context.sourcePath, relativeLine));
+  }
+
+  private syncLiveOptions(view: EditorView): void {
+    const path = view.state.field(editorInfoField, false)?.file?.path;
+    if (!path) return;
+    // CodeMirror can keep a widget when the payload stays the same.
+    const doc = view.state.doc;
+    let markdown: string | undefined;
+    for (const box of this.rendered) {
+      if (box.sourcePath !== path || !view.contentDOM.contains(box.containerEl)) continue;
+      const widget = box.containerEl.closest<HTMLElement>(".cm-embed-block");
+      if (!widget) continue;
+      const lineNumber = doc.lineAt(view.posAtDOM(widget)).number + box.relativeLine;
+      if (lineNumber > doc.lines) continue;
+      const sourceLine = doc.line(lineNumber);
+      const opening = FENCE_START.exec(sourceLine.text);
+      if (!opening) continue;
+      box.updateFenceOptions(opening[3]);
+      if (!widget.classList.contains("cm-lang-copybox")) continue;
+      if (opening[1]) {
+        markdown ??= doc.toString();
+        setListMargin(box.containerEl, markdown, sourceLine.from + opening[1].length + 1);
+      } else {
+        box.containerEl.style.removeProperty("--copy-box-list-margin");
+      }
+    }
+  }
+
+  private async insertClipboard(editor: Editor): Promise<void> {
+    const current = this.app.workspace.activeEditor;
+    const file = current?.file;
+    const previousText = editor.getValue();
+    const from = editor.posToOffset(editor.getCursor("from"));
+    const to = editor.posToOffset(editor.getCursor("to"));
+    let text: string;
+    try {
+      const ownerWindow = window.activeWindow ?? window;
+      text = await ownerWindow.navigator.clipboard.readText();
+    } catch {
+      new Notice("クリップボードを読み取れませんでした。");
+      return;
+    }
+    const active = this.app.workspace.activeEditor;
+    if (active?.editor !== editor || active.file !== file || editor.getValue() !== previousText ||
+        editor.posToOffset(editor.getCursor("from")) !== from ||
+        editor.posToOffset(editor.getCursor("to")) !== to) {
+      new Notice("挿入先が変わりました。Copy Box のコマンドを再実行してください。");
+      return;
+    }
+    if (!text) {
+      new Notice("クリップボードにテキストがありません。");
+      return;
+    }
+    insertCopyBox(editor, text);
+  }
+}
+
+class CopyBoxSettingTab extends PluginSettingTab {
+  constructor(private readonly plugin: CopyBoxPlugin) {
+    super(plugin.app, plugin);
+  }
+
+  display(): void {
+    const { containerEl } = this;
+    containerEl.empty();
+
+    const addText = (key: "background" | "color" | "fontSize", name: string, description: string,
+      placeholder: string, valid: (value: string) => boolean) => {
+      new Setting(containerEl).setName(name).setDesc(description).addText(input => {
+        input.setPlaceholder(placeholder).setValue(this.plugin.settings[key]).onChange(raw => {
+          const value = raw.trim();
+          const accepted = !value || valid(value);
+          input.inputEl.toggleClass("copy-box-invalid", !accepted);
+          input.inputEl.setAttribute("aria-invalid", String(!accepted));
+          if (accepted) this.plugin.updateSetting(key, value);
+        });
+      });
+    };
+    addText("background", "背景色", "CSS の色を指定できます。空欄ならテーマに従います。", "#edf3fb",
+      value => CSS.supports("color", value));
+    addText("color", "文字色", "CSS の色を指定できます。空欄ならテーマに従います。", "#202733",
+      value => CSS.supports("color", value));
+    addText("fontSize", "文字サイズ", "8〜48 px の整数を指定できます。空欄なら本文に合わせます。", "本文と同じ",
+      value => /^\d{1,2}$/.test(value) && Number(value) >= 8 && Number(value) <= 48);
+
+    new Setting(containerEl).setName("枠線").addToggle(toggle =>
+      toggle.setValue(this.plugin.settings.border).onChange(value => this.plugin.updateSetting("border", value)));
+    new Setting(containerEl).setName("角丸").setDesc("0〜32 px").addSlider(slider =>
+      slider.setLimits(0, 32, 1).setValue(this.plugin.settings.radius).setDynamicTooltip()
+        .onChange(value => this.plugin.updateSetting("radius", value)));
+    new Setting(containerEl).setName("ボックス内の余白").setDesc("0〜32 px").addSlider(slider =>
+      slider.setLimits(0, 32, 1).setValue(this.plugin.settings.padding).setDynamicTooltip()
+        .onChange(value => this.plugin.updateSetting("padding", value)));
+    new Setting(containerEl).setName("1段あたりのインデント幅").setDesc("4〜64 px").addSlider(slider =>
+      slider.setLimits(4, 64, 1).setValue(this.plugin.settings.indentWidth).setDynamicTooltip()
+        .onChange(value => this.plugin.updateSetting("indentWidth", value)));
+    new Setting(containerEl).setName("コピーアイコン").addDropdown(dropdown =>
+      dropdown.addOption("always", "常に表示").addOption("hover", "マウスホバー時に表示")
+        .setValue(this.plugin.settings.iconOnHover ? "hover" : "always")
+        .onChange(value => this.plugin.updateSetting("iconOnHover", value === "hover")));
+    new Setting(containerEl).setName("ボックス全体をクリックしてコピー").addToggle(toggle =>
+      toggle.setValue(this.plugin.settings.clickToCopy)
+        .onChange(value => this.plugin.updateSetting("clickToCopy", value)));
+    new Setting(containerEl).setName("タイトルを表示").addToggle(toggle =>
+      toggle.setValue(this.plugin.settings.showTitle)
+        .onChange(value => this.plugin.updateSetting("showTitle", value)));
+  }
+}
