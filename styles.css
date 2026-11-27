@@ -23,8 +23,8 @@
   line-height: var(--line-height-normal, 1.5);
 }
 
-.copy-box-bordered {
-  border-color: var(--background-modifier-border);
+.copy-box.copy-box-bordered {
+  border-color: var(--copy-box-border-color, var(--text-muted));
 }
 
 .copy-box-title {

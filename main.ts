@@ -4,6 +4,8 @@ import { EditorView, keymap } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { parser } from "@lezer/markdown";
 import {
+  type ButtonComponent,
+  type ColorComponent,
   type Editor,
   type EditorPosition,
   editorInfoField,
@@ -13,6 +15,7 @@ import {
   Notice,
   Plugin,
   PluginSettingTab,
+  type RGB,
   Setting,
   setIcon,
   setTooltip,
@@ -23,6 +26,7 @@ interface CopyBoxSettings {
   color: string;
   fontSize: string;
   border: boolean;
+  borderColor: string;
   radius: number;
   padding: number;
   indentWidth: number;
@@ -36,6 +40,7 @@ const DEFAULTS: CopyBoxSettings = {
   color: "",
   fontSize: "",
   border: false,
+  borderColor: "",
   radius: 8,
   padding: 12,
   indentWidth: 24,
@@ -49,6 +54,19 @@ const LIST_START = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
 const FENCE_START = /^((?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*)(`{3,}|~{3,})[ \t]*copybox(?=[ \t]|$)(.*)$/;
 const INDENT_ATTRIBUTE = /([ \t]+)indent=(\d+)(?=[ \t]|$)/;
 const MAX_INDENT = 99;
+
+const COLOR_PROPERTIES = {
+  background: "backgroundColor",
+  color: "color",
+  borderColor: "borderTopColor",
+} as const;
+type BoxColorSetting = keyof typeof COLOR_PROPERTIES;
+
+function applyBoxColors(element: HTMLElement, settings: CopyBoxSettings): void {
+  element.style.setProperty("--copy-box-background", settings.background);
+  element.style.setProperty("--copy-box-color", settings.color);
+  element.style.setProperty("--copy-box-border-color", settings.borderColor);
+}
 
 interface CopyBoxFence {
   opening: EditorPosition;
@@ -336,10 +354,9 @@ class CopyBoxRender extends MarkdownRenderChild {
   }
 
   applySettings(): void {
-    const { background, color, fontSize, radius, padding, indentWidth, border, iconOnHover, clickToCopy, showTitle } =
+    const { fontSize, radius, padding, indentWidth, border, iconOnHover, clickToCopy, showTitle } =
       this.plugin.settings;
-    this.box.style.setProperty("--copy-box-background", background);
-    this.box.style.setProperty("--copy-box-color", color);
+    applyBoxColors(this.box, this.plugin.settings);
     this.box.style.setProperty("--copy-box-font-size", fontSize ? fontSize + "px" : "");
     this.box.style.setProperty("--copy-box-radius", radius + "px");
     this.box.style.setProperty("--copy-box-padding", padding + "px");
@@ -574,27 +591,24 @@ class CopyBoxSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    const addText = (key: "background" | "color" | "fontSize", name: string, description: string,
-      placeholder: string, valid: (value: string) => boolean) => {
-      new Setting(containerEl).setName(name).setDesc(description).addText(input => {
-        input.setPlaceholder(placeholder).setValue(this.plugin.settings[key]).onChange(raw => {
+    this.addColorSetting("background", "背景色");
+    this.addColorSetting("color", "文字色");
+    new Setting(containerEl)
+      .setName("文字サイズ")
+      .setDesc("8〜48 px の整数を指定できます。空欄なら本文に合わせます。")
+      .addText(input => {
+        input.setPlaceholder("本文と同じ").setValue(this.plugin.settings.fontSize).onChange(raw => {
           const value = raw.trim();
-          const accepted = !value || valid(value);
+          const accepted = !value || (/^\d{1,2}$/.test(value) && Number(value) >= 8 && Number(value) <= 48);
           input.inputEl.toggleClass("copy-box-invalid", !accepted);
           input.inputEl.setAttribute("aria-invalid", String(!accepted));
-          if (accepted) this.plugin.updateSetting(key, value);
+          if (accepted) this.plugin.updateSetting("fontSize", value);
         });
       });
-    };
-    addText("background", "背景色", "CSS の色を指定できます。空欄ならテーマに従います。", "#edf3fb",
-      value => CSS.supports("color", value));
-    addText("color", "文字色", "CSS の色を指定できます。空欄ならテーマに従います。", "#202733",
-      value => CSS.supports("color", value));
-    addText("fontSize", "文字サイズ", "8〜48 px の整数を指定できます。空欄なら本文に合わせます。", "本文と同じ",
-      value => /^\d{1,2}$/.test(value) && Number(value) >= 8 && Number(value) <= 48);
 
     new Setting(containerEl).setName("枠線").addToggle(toggle =>
       toggle.setValue(this.plugin.settings.border).onChange(value => this.plugin.updateSetting("border", value)));
+    this.addColorSetting("borderColor", "枠線色", "枠線をオンにすると、選んだ色が適用されます。");
     new Setting(containerEl).setName("角丸").setDesc("0〜32 px").addSlider(slider =>
       slider.setLimits(0, 32, 1).setValue(this.plugin.settings.radius).setDynamicTooltip()
         .onChange(value => this.plugin.updateSetting("radius", value)));
@@ -614,5 +628,47 @@ class CopyBoxSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName("タイトルを表示").addToggle(toggle =>
       toggle.setValue(this.plugin.settings.showTitle)
         .onChange(value => this.plugin.updateSetting("showTitle", value)));
+  }
+
+  private addColorSetting(key: BoxColorSetting, name: string, description = "色見本をクリックして色を選びます。"): void {
+    const setting = new Setting(this.containerEl).setName(name).setDesc(description);
+    let picker: ColorComponent;
+    let reset: ButtonComponent;
+    let updatingSwatch = false;
+    setting.addColorPicker(component => {
+      picker = component.setValueRgb(this.readSwatchColor(key)).onChange(value => {
+        if (updatingSwatch) return;
+        this.plugin.updateSetting(key, value);
+        reset.setDisabled(false);
+      });
+      setting.controlEl.querySelector('input[type="color"]')?.setAttribute("aria-label", name);
+    }).addButton(button => {
+      reset = button.setButtonText("テーマに戻す").setTooltip(name + "をテーマに戻す")
+        .setDisabled(!this.plugin.settings[key]).onClick(() => {
+          this.plugin.updateSetting(key, "");
+          updatingSwatch = true;
+          picker.setValueRgb(this.readSwatchColor(key));
+          updatingSwatch = false;
+          reset.setDisabled(true);
+        });
+    });
+  }
+
+  private readSwatchColor(key: BoxColorSetting): RGB {
+    const doc = this.containerEl.ownerDocument;
+    const sample = this.containerEl.createDiv({ cls: "copy-box copy-box-bordered", attr: { hidden: "" } });
+    applyBoxColors(sample, this.plugin.settings);
+    const color = doc.defaultView?.getComputedStyle(sample)[COLOR_PROPERTIES[key]];
+    sample.remove();
+
+    // A native color picker takes RGB. Resolve existing CSS colors in the current theme.
+    const canvas = doc.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext("2d");
+    if (!context || !color) return { r: 0, g: 0, b: 0 };
+    context.fillStyle = color;
+    context.fillRect(0, 0, 1, 1);
+    const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
+    return { r, g, b };
   }
 }

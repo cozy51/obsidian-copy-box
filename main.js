@@ -4289,6 +4289,7 @@ var DEFAULTS = {
   color: "",
   fontSize: "",
   border: false,
+  borderColor: "",
   radius: 8,
   padding: 12,
   indentWidth: 24,
@@ -4301,6 +4302,16 @@ var LIST_START = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
 var FENCE_START = /^((?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*)(`{3,}|~{3,})[ \t]*copybox(?=[ \t]|$)(.*)$/;
 var INDENT_ATTRIBUTE = /([ \t]+)indent=(\d+)(?=[ \t]|$)/;
 var MAX_INDENT = 99;
+var COLOR_PROPERTIES = {
+  background: "backgroundColor",
+  color: "color",
+  borderColor: "borderTopColor"
+};
+function applyBoxColors(element, settings) {
+  element.style.setProperty("--copy-box-background", settings.background);
+  element.style.setProperty("--copy-box-color", settings.color);
+  element.style.setProperty("--copy-box-border-color", settings.borderColor);
+}
 var parsedMarkdown;
 function columns(text) {
   let width = 0;
@@ -4526,9 +4537,8 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     this.box.style.setProperty("--copy-box-indent-level", String(indentLevel(info)));
   }
   applySettings() {
-    const { background, color, fontSize, radius, padding, indentWidth, border, iconOnHover, clickToCopy, showTitle } = this.plugin.settings;
-    this.box.style.setProperty("--copy-box-background", background);
-    this.box.style.setProperty("--copy-box-color", color);
+    const { fontSize, radius, padding, indentWidth, border, iconOnHover, clickToCopy, showTitle } = this.plugin.settings;
+    applyBoxColors(this.box, this.plugin.settings);
     this.box.style.setProperty("--copy-box-font-size", fontSize ? fontSize + "px" : "");
     this.box.style.setProperty("--copy-box-radius", radius + "px");
     this.box.style.setProperty("--copy-box-padding", padding + "px");
@@ -4744,44 +4754,61 @@ var CopyBoxSettingTab = class extends import_obsidian.PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    const addText = (key, name2, description, placeholder, valid) => {
-      new import_obsidian.Setting(containerEl).setName(name2).setDesc(description).addText((input) => {
-        input.setPlaceholder(placeholder).setValue(this.plugin.settings[key]).onChange((raw) => {
-          const value = raw.trim();
-          const accepted = !value || valid(value);
-          input.inputEl.toggleClass("copy-box-invalid", !accepted);
-          input.inputEl.setAttribute("aria-invalid", String(!accepted));
-          if (accepted) this.plugin.updateSetting(key, value);
-        });
+    this.addColorSetting("background", "\u80CC\u666F\u8272");
+    this.addColorSetting("color", "\u6587\u5B57\u8272");
+    new import_obsidian.Setting(containerEl).setName("\u6587\u5B57\u30B5\u30A4\u30BA").setDesc("8\u301C48 px \u306E\u6574\u6570\u3092\u6307\u5B9A\u3067\u304D\u307E\u3059\u3002\u7A7A\u6B04\u306A\u3089\u672C\u6587\u306B\u5408\u308F\u305B\u307E\u3059\u3002").addText((input) => {
+      input.setPlaceholder("\u672C\u6587\u3068\u540C\u3058").setValue(this.plugin.settings.fontSize).onChange((raw) => {
+        const value = raw.trim();
+        const accepted = !value || /^\d{1,2}$/.test(value) && Number(value) >= 8 && Number(value) <= 48;
+        input.inputEl.toggleClass("copy-box-invalid", !accepted);
+        input.inputEl.setAttribute("aria-invalid", String(!accepted));
+        if (accepted) this.plugin.updateSetting("fontSize", value);
       });
-    };
-    addText(
-      "background",
-      "\u80CC\u666F\u8272",
-      "CSS \u306E\u8272\u3092\u6307\u5B9A\u3067\u304D\u307E\u3059\u3002\u7A7A\u6B04\u306A\u3089\u30C6\u30FC\u30DE\u306B\u5F93\u3044\u307E\u3059\u3002",
-      "#edf3fb",
-      (value) => CSS.supports("color", value)
-    );
-    addText(
-      "color",
-      "\u6587\u5B57\u8272",
-      "CSS \u306E\u8272\u3092\u6307\u5B9A\u3067\u304D\u307E\u3059\u3002\u7A7A\u6B04\u306A\u3089\u30C6\u30FC\u30DE\u306B\u5F93\u3044\u307E\u3059\u3002",
-      "#202733",
-      (value) => CSS.supports("color", value)
-    );
-    addText(
-      "fontSize",
-      "\u6587\u5B57\u30B5\u30A4\u30BA",
-      "8\u301C48 px \u306E\u6574\u6570\u3092\u6307\u5B9A\u3067\u304D\u307E\u3059\u3002\u7A7A\u6B04\u306A\u3089\u672C\u6587\u306B\u5408\u308F\u305B\u307E\u3059\u3002",
-      "\u672C\u6587\u3068\u540C\u3058",
-      (value) => /^\d{1,2}$/.test(value) && Number(value) >= 8 && Number(value) <= 48
-    );
+    });
     new import_obsidian.Setting(containerEl).setName("\u67A0\u7DDA").addToggle((toggle) => toggle.setValue(this.plugin.settings.border).onChange((value) => this.plugin.updateSetting("border", value)));
+    this.addColorSetting("borderColor", "\u67A0\u7DDA\u8272", "\u67A0\u7DDA\u3092\u30AA\u30F3\u306B\u3059\u308B\u3068\u3001\u9078\u3093\u3060\u8272\u304C\u9069\u7528\u3055\u308C\u307E\u3059\u3002");
     new import_obsidian.Setting(containerEl).setName("\u89D2\u4E38").setDesc("0\u301C32 px").addSlider((slider) => slider.setLimits(0, 32, 1).setValue(this.plugin.settings.radius).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("radius", value)));
     new import_obsidian.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5185\u306E\u4F59\u767D").setDesc("0\u301C32 px").addSlider((slider) => slider.setLimits(0, 32, 1).setValue(this.plugin.settings.padding).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("padding", value)));
     new import_obsidian.Setting(containerEl).setName("1\u6BB5\u3042\u305F\u308A\u306E\u30A4\u30F3\u30C7\u30F3\u30C8\u5E45").setDesc("4\u301C64 px").addSlider((slider) => slider.setLimits(4, 64, 1).setValue(this.plugin.settings.indentWidth).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("indentWidth", value)));
     new import_obsidian.Setting(containerEl).setName("\u30B3\u30D4\u30FC\u30A2\u30A4\u30B3\u30F3").addDropdown((dropdown) => dropdown.addOption("always", "\u5E38\u306B\u8868\u793A").addOption("hover", "\u30DE\u30A6\u30B9\u30DB\u30D0\u30FC\u6642\u306B\u8868\u793A").setValue(this.plugin.settings.iconOnHover ? "hover" : "always").onChange((value) => this.plugin.updateSetting("iconOnHover", value === "hover")));
     new import_obsidian.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5168\u4F53\u3092\u30AF\u30EA\u30C3\u30AF\u3057\u3066\u30B3\u30D4\u30FC").addToggle((toggle) => toggle.setValue(this.plugin.settings.clickToCopy).onChange((value) => this.plugin.updateSetting("clickToCopy", value)));
     new import_obsidian.Setting(containerEl).setName("\u30BF\u30A4\u30C8\u30EB\u3092\u8868\u793A").addToggle((toggle) => toggle.setValue(this.plugin.settings.showTitle).onChange((value) => this.plugin.updateSetting("showTitle", value)));
+  }
+  addColorSetting(key, name2, description = "\u8272\u898B\u672C\u3092\u30AF\u30EA\u30C3\u30AF\u3057\u3066\u8272\u3092\u9078\u3073\u307E\u3059\u3002") {
+    const setting = new import_obsidian.Setting(this.containerEl).setName(name2).setDesc(description);
+    let picker;
+    let reset;
+    let updatingSwatch = false;
+    setting.addColorPicker((component) => {
+      picker = component.setValueRgb(this.readSwatchColor(key)).onChange((value) => {
+        if (updatingSwatch) return;
+        this.plugin.updateSetting(key, value);
+        reset.setDisabled(false);
+      });
+      setting.controlEl.querySelector('input[type="color"]')?.setAttribute("aria-label", name2);
+    }).addButton((button) => {
+      reset = button.setButtonText("\u30C6\u30FC\u30DE\u306B\u623B\u3059").setTooltip(name2 + "\u3092\u30C6\u30FC\u30DE\u306B\u623B\u3059").setDisabled(!this.plugin.settings[key]).onClick(() => {
+        this.plugin.updateSetting(key, "");
+        updatingSwatch = true;
+        picker.setValueRgb(this.readSwatchColor(key));
+        updatingSwatch = false;
+        reset.setDisabled(true);
+      });
+    });
+  }
+  readSwatchColor(key) {
+    const doc = this.containerEl.ownerDocument;
+    const sample = this.containerEl.createDiv({ cls: "copy-box copy-box-bordered", attr: { hidden: "" } });
+    applyBoxColors(sample, this.plugin.settings);
+    const color = doc.defaultView?.getComputedStyle(sample)[COLOR_PROPERTIES[key]];
+    sample.remove();
+    const canvas = doc.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext("2d");
+    if (!context || !color) return { r: 0, g: 0, b: 0 };
+    context.fillStyle = color;
+    context.fillRect(0, 0, 1, 1);
+    const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
+    return { r, g, b };
   }
 };
