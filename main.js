@@ -4413,7 +4413,7 @@ function changeIndent(editor, box, step) {
   if (next === level) return;
   let info;
   if (INDENT_ATTRIBUTE.test(box.info)) {
-    info = box.info.replace(INDENT_ATTRIBUTE, next ? "$1indent=" + next : "");
+    info = box.info.replace(INDENT_ATTRIBUTE, "$1indent=" + next);
   } else {
     info = box.info.replace(/[ \t]*$/, (trailing) => " indent=" + next + trailing);
   }
@@ -4487,7 +4487,7 @@ function insertCopyBox(editor, text) {
   const fence = "`".repeat(fenceWidth);
   const { lines, info } = encodeLineEndings(text);
   const body = lines.map((line) => indent + line).join("\n");
-  const replacement = openingPrefix + fence + "copybox" + info + "\n" + body + "\n" + indent + fence + closingSuffix;
+  const replacement = openingPrefix + fence + "copybox indent=0" + info + "\n" + body + "\n" + indent + fence + closingSuffix;
   editor.replaceRange(replacement, replaceFrom, replaceTo);
   const firstContentLine = from.line + (openingPrefix.startsWith("\n") ? 2 : 1);
   editor.setCursor({ line: firstContentLine, ch: indent.length });
