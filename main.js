@@ -4384,14 +4384,8 @@ function setListMargin(container, markdown, offset) {
   const margin = depth ? `calc(3ch + var(--list-indent, 2em) * ${depth - 1})` : "";
   container.style.setProperty("--copy-box-list-margin", margin);
 }
-function findCopyBoxFence(editor, wholeSelection) {
-  const selected = editor.somethingSelected();
-  if (wholeSelection && !selected || editor.listSelections().length !== 1) return null;
-  const from = editor.getCursor("from");
-  const openingLine = FENCE_START.exec(editor.getLine(from.line));
-  if (selected && (!openingLine || from.ch > openingLine[1].length)) return null;
-  const probe = openingLine ? { line: from.line, ch: openingLine[1].length + 1 } : from;
-  const fence = fencedNodeAt(editor.getValue(), editor.posToOffset(probe));
+function copyBoxFenceAt(editor, position) {
+  const fence = fencedNodeAt(editor.getValue(), editor.posToOffset(position));
   if (!fence) return null;
   const { node, bodyStart } = fence;
   const marks = node.getChildren("CodeMark");
@@ -4400,12 +4394,24 @@ function findCopyBoxFence(editor, wholeSelection) {
   const closing = editor.offsetToPos(marks[1].to + bodyStart);
   const line = FENCE_START.exec(editor.getLine(opening.line));
   if (!line || line[1].length !== opening.ch) return null;
+  return { opening, closing, info: line[3] };
+}
+function findCopyBoxFence(editor, wholeSelection) {
+  const selected = editor.somethingSelected();
+  if (wholeSelection && !selected || editor.listSelections().length !== 1) return null;
+  const from = editor.getCursor("from");
+  const openingLine = FENCE_START.exec(editor.getLine(from.line));
+  if (selected && (!openingLine || from.ch > openingLine[1].length)) return null;
+  const probe = openingLine ? { line: from.line, ch: openingLine[1].length + 1 } : from;
+  const box = copyBoxFenceAt(editor, probe);
+  if (!box) return null;
   if (selected) {
     const to = editor.getCursor("to");
+    const { opening, closing } = box;
     const includesEnd = to.line === closing.line && to.ch >= closing.ch || to.line === closing.line + 1 && to.ch === 0;
     if (from.line !== opening.line || !includesEnd) return null;
   }
-  return { opening, closing, info: line[3] };
+  return box;
 }
 function changeIndent(editor, box, step) {
   const level = indentLevel(box.info);
@@ -4425,16 +4431,52 @@ function changeIndent(editor, box, step) {
     selection
   });
 }
+function isCommentedFence(view, editor, box) {
+  const offset = editor.posToOffset(box.opening) + 1;
+  return (0, import_language.ensureSyntaxTree)(view.state, offset, 25)?.resolveInner(offset, 1).name.split("_").includes("comment") ?? false;
+}
 function indentSelectedBox(view, step) {
   if (view.state.selection.ranges.length !== 1 || view.state.selection.main.empty) return false;
   const editor = view.state.field(import_obsidian.editorInfoField, false)?.editor;
   if (!editor) return false;
   const box = findCopyBoxFence(editor, true);
-  if (!box) return false;
-  const offset = editor.posToOffset(box.opening) + 1;
-  const token = (0, import_language.ensureSyntaxTree)(view.state, offset, 25)?.resolveInner(offset, 1);
-  if (token?.name.split("_").includes("comment")) return false;
+  if (!box || isCommentedFence(view, editor, box)) return false;
   changeIndent(editor, box, step);
+  return true;
+}
+function trimCopyBoxPaste(event, view) {
+  const clipboard = event.clipboardData;
+  if (event.defaultPrevented || !clipboard || clipboard.files.length || view.state.readOnly || view.state.selection.ranges.length !== 1) {
+    return false;
+  }
+  const pasted = clipboard.getData("text/plain");
+  const text = pasted.trim();
+  if (text === pasted && !/[\r\n]/.test(pasted)) return false;
+  const editor = view.state.field(import_obsidian.editorInfoField, false)?.editor;
+  if (!editor) return false;
+  const from = editor.getCursor("from");
+  const to = editor.getCursor("to");
+  const box = copyBoxFenceAt(editor, from);
+  if (!box || from.line <= box.opening.line || to.line >= box.closing.line || isCommentedFence(view, editor, box)) {
+    return false;
+  }
+  const prefix = editor.getLine(box.opening.line).slice(0, box.opening.ch).replace(/(?:[-+*]|\d{1,9}[.)])(?=[ \t])/g, (marker) => " ".repeat(marker.length));
+  if (text === pasted && !prefix) return false;
+  const firstLine = editor.getLine(from.line);
+  const contentStart = firstLine.startsWith(prefix) ? prefix.length : 0;
+  if (from.line === to.line && to.ch < contentStart) return false;
+  if (!text) return true;
+  const start = { line: from.line, ch: Math.max(from.ch, contentStart) };
+  const before = firstLine.slice(0, start.ch);
+  const missingPrefix = !firstLine.trim() && prefix.startsWith(before) ? prefix.slice(before.length) : "";
+  const insert = missingPrefix + text.replace(LINE_ENDING, "\n" + prefix);
+  const offset = editor.posToOffset(start);
+  view.dispatch({
+    changes: { from: offset, to: editor.posToOffset(to), insert },
+    selection: { anchor: offset + insert.length },
+    userEvent: "input.paste",
+    scrollIntoView: true
+  });
   return true;
 }
 function listContinuationIndent(editor, line, indent) {
@@ -4656,6 +4698,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
         { key: "Tab", run: (view) => indentSelectedBox(view, 1) },
         { key: "Shift-Tab", run: (view) => indentSelectedBox(view, -1) }
       ])),
+      import_state.Prec.high(import_view.EditorView.domEventHandlers({ paste: trimCopyBoxPaste })),
       import_view.EditorView.updateListener.of((update) => {
         if (update.docChanged || update.selectionSet || update.viewportChanged) {
           this.syncLiveOptions(update.view);
@@ -4729,7 +4772,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     let text;
     try {
       const ownerWindow = window.activeWindow ?? window;
-      text = await ownerWindow.navigator.clipboard.readText();
+      text = (await ownerWindow.navigator.clipboard.readText()).trim();
     } catch {
       new import_obsidian.Notice("\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u3092\u8AAD\u307F\u53D6\u308C\u307E\u305B\u3093\u3067\u3057\u305F\u3002");
       return;
