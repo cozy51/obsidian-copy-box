@@ -276,6 +276,44 @@ function indentSelectedBox(view: EditorView, step: number): boolean {
   return true;
 }
 
+function indentListItemAfterBox(view: EditorView, unit: string): boolean {
+  if (view.state.selection.ranges.length !== 1) return false;
+  const editor = view.state.field(editorInfoField, false)?.editor;
+  if (!editor) return false;
+  const from = editor.getCursor("from");
+  const to = editor.getCursor("to");
+  if (from.line !== to.line) return false;
+  const item = LIST_START.exec(editor.getLine(from.line));
+  if (!item) return false;
+
+  // Obsidian looks for the previous list item and stops at the Copy Box between them.
+  let previous = from.line - 1;
+  while (previous >= 0 && !editor.getLine(previous).trim()) previous--;
+  if (previous < 0) return false;
+  const closingText = editor.getLine(previous);
+  const box = copyBoxFenceAt(editor, { line: previous, ch: closingText.length - closingText.trimStart().length });
+  if (!box || box.closing.line !== previous || isCommentedFence(view, editor, box)) return false;
+
+  let parent = box.opening.line;
+  let parentItem: RegExpExecArray | null = null;
+  while (!parentItem && --parent >= 0) parentItem = LIST_START.exec(editor.getLine(parent));
+  if (!parentItem) return false;
+
+  // Like Obsidian, allow at most one level deeper than the previous list item.
+  const width = columns(item[1]);
+  const next = item[1] + unit;
+  if (columns(next) > columns(parentItem[1] + unit)) return true;
+
+  const changes: EditorChange[] = [];
+  for (let line = from.line; line < editor.lineCount(); line++) {
+    const text = editor.getLine(line);
+    if (line > from.line && text.trim() && columns(text.match(/^[ \t]*/)?.[0] ?? "") <= width) break;
+    if (text.trim()) changes.push({ from: { line, ch: 0 }, text: unit });
+  }
+  editor.transaction({ changes });
+  return true;
+}
+
 function trimCopyBoxPaste(event: ClipboardEvent, view: EditorView): boolean {
   const clipboard = event.clipboardData;
   if (event.defaultPrevented || !clipboard || clipboard.files.length ||
@@ -572,7 +610,7 @@ export default class CopyBoxPlugin extends Plugin {
     }
     this.registerEditorExtension([
       Prec.highest(keymap.of([
-        { key: "Tab", run: view => indentSelectedBox(view, 1) },
+        { key: "Tab", run: view => indentSelectedBox(view, 1) || indentListItemAfterBox(view, this.indentUnit()) },
         { key: "Shift-Tab", run: view => indentSelectedBox(view, -1) },
       ])),
       Prec.high(EditorView.domEventHandlers({ paste: trimCopyBoxPaste })),
@@ -635,6 +673,13 @@ export default class CopyBoxPlugin extends Plugin {
       const editor = update.view.state.field(editorInfoField, false)?.editor;
       if (editor) repairClosingFences(editor, lines);
     });
+  }
+
+  indentUnit(): string {
+    const vault = this.app.vault as unknown as { getConfig?: (key: string) => unknown };
+    const useTab = vault.getConfig?.("useTab") ?? true;
+    const tabSize = Number(vault.getConfig?.("tabSize") ?? 4);
+    return useTab === false ? " ".repeat(tabSize || 4) : "\t";
   }
 
   updateSetting<K extends keyof CopyBoxSettings>(key: K, value: CopyBoxSettings[K]): void {
