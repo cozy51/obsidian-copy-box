@@ -4477,6 +4477,37 @@ function indentSelectedBox(view, step) {
   changeIndent(editor, box, step);
   return true;
 }
+function indentListItemAfterBox(view, unit) {
+  if (view.state.selection.ranges.length !== 1) return false;
+  const editor = view.state.field(import_obsidian.editorInfoField, false)?.editor;
+  if (!editor) return false;
+  const from = editor.getCursor("from");
+  const to = editor.getCursor("to");
+  if (from.line !== to.line) return false;
+  const item = LIST_START.exec(editor.getLine(from.line));
+  if (!item) return false;
+  let previous = from.line - 1;
+  while (previous >= 0 && !editor.getLine(previous).trim()) previous--;
+  if (previous < 0) return false;
+  const closingText = editor.getLine(previous);
+  const box = copyBoxFenceAt(editor, { line: previous, ch: closingText.length - closingText.trimStart().length });
+  if (!box || box.closing.line !== previous || isCommentedFence(view, editor, box)) return false;
+  let parent = box.opening.line;
+  let parentItem = null;
+  while (!parentItem && --parent >= 0) parentItem = LIST_START.exec(editor.getLine(parent));
+  if (!parentItem) return false;
+  const width = columns(item[1]);
+  const next = item[1] + unit;
+  if (columns(next) > columns(parentItem[1] + unit)) return true;
+  const changes = [];
+  for (let line = from.line; line < editor.lineCount(); line++) {
+    const text = editor.getLine(line);
+    if (line > from.line && text.trim() && columns(text.match(/^[ \t]*/)?.[0] ?? "") <= width) break;
+    if (text.trim()) changes.push({ from: { line, ch: 0 }, text: unit });
+  }
+  editor.transaction({ changes });
+  return true;
+}
 function trimCopyBoxPaste(event, view) {
   const clipboard = event.clipboardData;
   if (event.defaultPrevented || !clipboard || clipboard.files.length || view.state.readOnly || view.state.selection.ranges.length !== 1) {
@@ -4729,7 +4760,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     }
     this.registerEditorExtension([
       import_state.Prec.highest(import_view.keymap.of([
-        { key: "Tab", run: (view) => indentSelectedBox(view, 1) },
+        { key: "Tab", run: (view) => indentSelectedBox(view, 1) || indentListItemAfterBox(view, this.indentUnit()) },
         { key: "Shift-Tab", run: (view) => indentSelectedBox(view, -1) }
       ])),
       import_state.Prec.high(import_view.EditorView.domEventHandlers({ paste: trimCopyBoxPaste })),
@@ -4785,6 +4816,12 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       const editor = update.view.state.field(import_obsidian.editorInfoField, false)?.editor;
       if (editor) repairClosingFences(editor, lines);
     });
+  }
+  indentUnit() {
+    const vault = this.app.vault;
+    const useTab = vault.getConfig?.("useTab") ?? true;
+    const tabSize = Number(vault.getConfig?.("tabSize") ?? 4);
+    return useTab === false ? " ".repeat(tabSize || 4) : "	";
   }
   updateSetting(key, value) {
     this.settings[key] = value;
