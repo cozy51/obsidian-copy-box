@@ -294,19 +294,33 @@ function indentListItemAfterBox(view: EditorView, unit: string): boolean {
   const box = copyBoxFenceAt(editor, { line: previous, ch: closingText.length - closingText.trimStart().length });
   if (!box || box.closing.line !== previous || isCommentedFence(view, editor, box)) return false;
 
-  // A box at the left edge ends the list, so the next item starts a new list.
+  const changes: EditorChange[] = [];
+  let parentItem: RegExpExecArray | null;
   const fence = fencedNodeAt(editor.getValue(), editor.posToOffset(box.opening) + 1);
   const listItem = fence?.node.parent;
-  if (!fence || listItem?.name !== "ListItem") return false;
-  const parentItem = LIST_START.exec(editor.getLine(editor.offsetToPos(listItem.from + fence.bodyStart).line));
+  if (fence && listItem?.name === "ListItem") {
+    parentItem = LIST_START.exec(editor.getLine(editor.offsetToPos(listItem.from + fence.bodyStart).line));
+  } else {
+    // A box at the left edge ends the list. Move it into the item right above it
+    // so that the following item stays in the same list.
+    const above = box.opening.ch === 0 ? adjacentListItem(editor, box.opening.line) : null;
+    if (!above) return false;
+    parentItem = above;
+    const prefix = " ".repeat(columns(above[0]));
+    for (let line = box.opening.line; line <= box.closing.line; line++) {
+      changes.push({ from: { line, ch: 0 }, text: prefix });
+    }
+  }
   if (!parentItem) return false;
 
   // Like Obsidian, allow at most one level deeper than the previous list item.
   const width = columns(item[1]);
   const next = item[1] + unit;
-  if (columns(next) > columns(parentItem[1] + unit)) return true;
+  if (columns(next) > columns(parentItem[1] + unit)) {
+    if (changes.length) editor.transaction({ changes });
+    return true;
+  }
 
-  const changes: EditorChange[] = [];
   for (let line = from.line; line < editor.lineCount(); line++) {
     const text = editor.getLine(line);
     if (line > from.line && text.trim() && columns(text.match(/^[ \t]*/)?.[0] ?? "") <= width) break;
@@ -357,17 +371,23 @@ function trimCopyBoxPaste(event: ClipboardEvent, view: EditorView): boolean {
   return true;
 }
 
+// The list item that a line directly continues, without a blank line between them.
+function adjacentListItem(editor: Editor, line: number): RegExpExecArray | null {
+  for (let index = line - 1; index >= 0; index--) {
+    const previous = editor.getLine(index);
+    const item = LIST_START.exec(previous);
+    if (item) return item;
+    if (!/^[ \t]+\S/.test(previous)) break;
+  }
+  return null;
+}
+
 function listContinuationIndent(editor: Editor, line: number, indent: string): string {
   const width = columns(indent);
   if (width === 0) {
     // A fence at the left edge would end the list right above it.
-    for (let index = line - 1; index >= 0; index--) {
-      const previous = editor.getLine(index);
-      const item = LIST_START.exec(previous);
-      if (item) return " ".repeat(columns(item[0]));
-      if (!/^[ \t]+\S/.test(previous)) break;
-    }
-    return "";
+    const item = adjacentListItem(editor, line);
+    return item ? " ".repeat(columns(item[0])) : "";
   }
 
   for (let index = line - 1; index >= 0; index--) {
