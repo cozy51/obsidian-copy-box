@@ -153,18 +153,6 @@ function fencedNodeAt(markdown: string, offset: number, side: -1 | 1 = 1): { nod
   return node.name === "FencedCode" ? { node, bodyStart } : null;
 }
 
-function setListMargin(container: HTMLElement, markdown: string, offset: number): void {
-  let depth = 0;
-  let ancestor = fencedNodeAt(markdown, offset)?.node.parent;
-  while (ancestor) {
-    if (ancestor.name === "ListItem") depth++;
-    ancestor = ancestor.parent;
-  }
-  // Obsidian offsets first-level list items by 3ch and uses --list-indent for descendants.
-  const margin = depth ? `calc(3ch + var(--list-indent, 2em) * ${depth - 1})` : "";
-  container.style.setProperty("--copy-box-list-margin", margin);
-}
-
 function copyBoxFenceAt(editor: Editor, position: EditorPosition): CopyBoxFence | null {
   const fence = fencedNodeAt(editor.getValue(), editor.posToOffset(position));
   if (!fence) return null;
@@ -503,6 +491,30 @@ class CopyBoxRender extends MarkdownRenderChild {
 
     this.plugin.rendered.add(this);
     this.applySettings();
+    this.alignOutsideList();
+  }
+
+  // The box position depends only on its indent level, not on the list it is in.
+  // Reading view nests it in <li>, so cancel the list indentation there.
+  private alignOutsideList(): void {
+    const view = this.containerEl.ownerDocument.defaultView;
+    if (!view || !this.containerEl.parentElement?.closest("li")) return;
+    const align = () => {
+      let list = this.containerEl.parentElement?.closest("ul, ol");
+      while (list?.parentElement?.closest("ul, ol")) list = list.parentElement.closest("ul, ol");
+      const edge = list?.parentElement;
+      if (!edge || !this.containerEl.isConnected) return;
+      const style = view.getComputedStyle(this.containerEl);
+      const margin = parseFloat(style.marginInlineStart) || 0;
+      const rtl = style.direction === "rtl";
+      const box = this.containerEl.getBoundingClientRect();
+      const bounds = edge.getBoundingClientRect();
+      const offset = rtl ? bounds.right - (box.right + margin) : box.left - margin - bounds.left;
+      this.containerEl.style.marginInlineStart = offset > 0 ? -offset + "px" : "";
+    };
+    const observer = new view.ResizeObserver(() => align());
+    observer.observe(this.containerEl.parentElement);
+    this.register(() => observer.disconnect());
   }
 
   onunload(): void {
@@ -588,8 +600,6 @@ export default class CopyBoxPlugin extends Plugin {
         const raw = lines.slice(start + 1, section.lineEnd).join("\n");
         if (opening[1] && !opening[1].includes(">")) {
           const width = columns(opening[1]);
-          const offset = lines.slice(0, start).reduce((sum, line) => sum + line.length + 1, 0);
-          setListMargin(container, section.text.replace(/\r\n?/g, "\n"), offset + opening[1].length + 1);
           if (raw === source) {
             source = source.split("\n").map(line => stripIndent(line, width)).join("\n");
           }
@@ -736,7 +746,6 @@ export default class CopyBoxPlugin extends Plugin {
     if (!path) return;
     // CodeMirror can keep a widget when the payload stays the same.
     const doc = view.state.doc;
-    let markdown: string | undefined;
     for (const box of this.rendered) {
       if (box.sourcePath !== path || !view.contentDOM.contains(box.containerEl)) continue;
       const widget = box.containerEl.closest<HTMLElement>(".cm-embed-block");
@@ -747,13 +756,6 @@ export default class CopyBoxPlugin extends Plugin {
       const opening = FENCE_START.exec(sourceLine.text);
       if (!opening) continue;
       box.updateFenceOptions(opening[3]);
-      if (!widget.classList.contains("cm-lang-copybox")) continue;
-      if (opening[1]) {
-        markdown ??= doc.toString();
-        setListMargin(box.containerEl, markdown, sourceLine.from + opening[1].length + 1);
-      } else {
-        box.containerEl.style.removeProperty("--copy-box-list-margin");
-      }
     }
   }
 
