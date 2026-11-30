@@ -4492,9 +4492,10 @@ function indentListItemAfterBox(view, unit) {
   const closingText = editor.getLine(previous);
   const box = copyBoxFenceAt(editor, { line: previous, ch: closingText.length - closingText.trimStart().length });
   if (!box || box.closing.line !== previous || isCommentedFence(view, editor, box)) return false;
-  let parent = box.opening.line;
-  let parentItem = null;
-  while (!parentItem && --parent >= 0) parentItem = LIST_START.exec(editor.getLine(parent));
+  const fence = fencedNodeAt(editor.getValue(), editor.posToOffset(box.opening) + 1);
+  const listItem = fence?.node.parent;
+  if (!fence || listItem?.name !== "ListItem") return false;
+  const parentItem = LIST_START.exec(editor.getLine(editor.offsetToPos(listItem.from + fence.bodyStart).line));
   if (!parentItem) return false;
   const width = columns(item[1]);
   const next = item[1] + unit;
@@ -4545,7 +4546,15 @@ function trimCopyBoxPaste(event, view) {
 }
 function listContinuationIndent(editor, line, indent) {
   const width = columns(indent);
-  if (width === 0) return "";
+  if (width === 0) {
+    for (let index = line - 1; index >= 0; index--) {
+      const previous = editor.getLine(index);
+      const item = LIST_START.exec(previous);
+      if (item) return " ".repeat(columns(item[0]));
+      if (!/^[ \t]+\S/.test(previous)) break;
+    }
+    return "";
+  }
   for (let index = line - 1; index >= 0; index--) {
     const previous = editor.getLine(index);
     if (!previous.trim()) continue;
