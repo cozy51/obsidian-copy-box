@@ -4294,6 +4294,7 @@ var DEFAULTS = {
   padding: 12,
   outerMargin: 4,
   indentWidth: 24,
+  defaultIndent: 1,
   iconOnHover: false,
   clickToCopy: false,
   showTitle: false
@@ -4526,7 +4527,7 @@ function listContinuationIndent(editor, line, indent) {
   }
   return width < 4 ? indent : "";
 }
-function insertCopyBox(editor, text) {
+function insertCopyBox(editor, text, level) {
   const from = editor.getCursor("from");
   const to = editor.getCursor("to");
   const original = editor.getLine(from.line);
@@ -4561,7 +4562,7 @@ function insertCopyBox(editor, text) {
   const fence = "`".repeat(fenceWidth);
   const { lines, info } = encodeLineEndings(text);
   const body = lines.map((line) => indent + line).join("\n");
-  const replacement = openingPrefix + fence + "copybox indent=0" + info + "\n" + body + "\n" + indent + fence + closingSuffix;
+  const replacement = openingPrefix + fence + "copybox indent=" + level + info + "\n" + body + "\n" + indent + fence + closingSuffix;
   editor.replaceRange(replacement, replaceFrom, replaceTo);
   const firstContentLine = from.line + (openingPrefix.startsWith("\n") ? 2 : 1);
   editor.setCursor({ line: firstContentLine, ch: indent.length });
@@ -4686,14 +4687,14 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     this.addCommand({
       id: "insert",
       name: "\u7A7A\u306E\u30DC\u30C3\u30AF\u30B9\u3092\u633F\u5165",
-      editorCallback: (editor) => insertCopyBox(editor, "")
+      editorCallback: (editor) => insertCopyBox(editor, "", this.settings.defaultIndent)
     });
     this.addCommand({
       id: "convert-selection",
       name: "\u9078\u629E\u30C6\u30AD\u30B9\u30C8\u3092\u30DC\u30C3\u30AF\u30B9\u306B\u5909\u63DB",
       editorCheckCallback: (checking, editor) => {
         if (!editor.somethingSelected()) return false;
-        if (!checking) insertCopyBox(editor, editor.getSelection());
+        if (!checking) insertCopyBox(editor, editor.getSelection(), this.settings.defaultIndent);
         return true;
       }
     });
@@ -4847,7 +4848,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       new import_obsidian.Notice("\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u306B\u30C6\u30AD\u30B9\u30C8\u304C\u3042\u308A\u307E\u305B\u3093\u3002");
       return;
     }
-    insertCopyBox(editor, text);
+    insertCopyBox(editor, text, this.settings.defaultIndent);
   }
 };
 var CopyBoxSettingTab = class extends import_obsidian.PluginSettingTab {
@@ -4875,6 +4876,7 @@ var CopyBoxSettingTab = class extends import_obsidian.PluginSettingTab {
     new import_obsidian.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5185\u306E\u4F59\u767D").setDesc("0\u301C32 px").addSlider((slider) => slider.setLimits(0, 32, 1).setValue(this.plugin.settings.padding).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("padding", value)));
     new import_obsidian.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5916\u5074\u306E\u4E0A\u4E0B\u4F59\u767D").setDesc("0\u301C32 px").addSlider((slider) => slider.setLimits(0, 32, 1).setValue(this.plugin.settings.outerMargin).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("outerMargin", value)));
     new import_obsidian.Setting(containerEl).setName("1\u6BB5\u3042\u305F\u308A\u306E\u30A4\u30F3\u30C7\u30F3\u30C8\u5E45").setDesc("4\u301C64 px").addSlider((slider) => slider.setLimits(4, 64, 1).setValue(this.plugin.settings.indentWidth).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("indentWidth", value)));
+    new import_obsidian.Setting(containerEl).setName("\u65B0\u3057\u3044\u30DC\u30C3\u30AF\u30B9\u306E\u30A4\u30F3\u30C7\u30F3\u30C8").setDesc("\u30B3\u30DE\u30F3\u30C9\u3067\u4F5C\u308B\u30DC\u30C3\u30AF\u30B9\u306E\u6BB5\u6570\u3067\u3059\u30020\u301C10\u6BB5\u3002\u4F5C\u6210\u5F8C\u306F Tab / Shift+Tab \u3067\u5909\u66F4\u3067\u304D\u307E\u3059\u3002").addSlider((slider) => slider.setLimits(0, 10, 1).setValue(this.plugin.settings.defaultIndent).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("defaultIndent", value)));
     new import_obsidian.Setting(containerEl).setName("\u30B3\u30D4\u30FC\u30A2\u30A4\u30B3\u30F3").addDropdown((dropdown) => dropdown.addOption("always", "\u5E38\u306B\u8868\u793A").addOption("hover", "\u30DE\u30A6\u30B9\u30DB\u30D0\u30FC\u6642\u306B\u8868\u793A").setValue(this.plugin.settings.iconOnHover ? "hover" : "always").onChange((value) => this.plugin.updateSetting("iconOnHover", value === "hover")));
     new import_obsidian.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5168\u4F53\u3092\u30AF\u30EA\u30C3\u30AF\u3057\u3066\u30B3\u30D4\u30FC").addToggle((toggle) => toggle.setValue(this.plugin.settings.clickToCopy).onChange((value) => this.plugin.updateSetting("clickToCopy", value)));
     new import_obsidian.Setting(containerEl).setName("\u30BF\u30A4\u30C8\u30EB\u3092\u8868\u793A").addToggle((toggle) => toggle.setValue(this.plugin.settings.showTitle).onChange((value) => this.plugin.updateSetting("showTitle", value)));
