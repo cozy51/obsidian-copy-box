@@ -294,9 +294,11 @@ function indentListItemAfterBox(view: EditorView, unit: string): boolean {
   const box = copyBoxFenceAt(editor, { line: previous, ch: closingText.length - closingText.trimStart().length });
   if (!box || box.closing.line !== previous || isCommentedFence(view, editor, box)) return false;
 
-  let parent = box.opening.line;
-  let parentItem: RegExpExecArray | null = null;
-  while (!parentItem && --parent >= 0) parentItem = LIST_START.exec(editor.getLine(parent));
+  // A box at the left edge ends the list, so the next item starts a new list.
+  const fence = fencedNodeAt(editor.getValue(), editor.posToOffset(box.opening) + 1);
+  const listItem = fence?.node.parent;
+  if (!fence || listItem?.name !== "ListItem") return false;
+  const parentItem = LIST_START.exec(editor.getLine(editor.offsetToPos(listItem.from + fence.bodyStart).line));
   if (!parentItem) return false;
 
   // Like Obsidian, allow at most one level deeper than the previous list item.
@@ -357,7 +359,16 @@ function trimCopyBoxPaste(event: ClipboardEvent, view: EditorView): boolean {
 
 function listContinuationIndent(editor: Editor, line: number, indent: string): string {
   const width = columns(indent);
-  if (width === 0) return "";
+  if (width === 0) {
+    // A fence at the left edge would end the list right above it.
+    for (let index = line - 1; index >= 0; index--) {
+      const previous = editor.getLine(index);
+      const item = LIST_START.exec(previous);
+      if (item) return " ".repeat(columns(item[0]));
+      if (!/^[ \t]+\S/.test(previous)) break;
+    }
+    return "";
+  }
 
   for (let index = line - 1; index >= 0; index--) {
     const previous = editor.getLine(index);
