@@ -1,12 +1,13 @@
 import { ensureSyntaxTree } from "@codemirror/language";
 import { Prec } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { EditorView, keymap, type ViewUpdate } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { parser } from "@lezer/markdown";
 import {
   type ButtonComponent,
   type ColorComponent,
   type Editor,
+  type EditorChange,
   type EditorPosition,
   editorInfoField,
   type MarkdownPostProcessorContext,
@@ -54,6 +55,9 @@ const DEFAULTS: CopyBoxSettings = {
 const LINE_ENDING = /\r\n|\r|\n/g;
 const LIST_START = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
 const FENCE_START = /^((?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*)(`{3,}|~{3,})[ \t]*copybox(?=[ \t]|$)(.*)$/;
+// Full-width or no-break spaces, or a closing fence indented too far for its
+// container, make Markdown treat the rest of the note as part of the box.
+const LOOSE_CLOSING = /^([ \t\u00a0\u3000>]*)(`{3,}|~{3,})[ \t\u00a0\u3000]*$/;
 const INDENT_ATTRIBUTE = /([ \t]+)indent=(\d+)(?=[ \t]|$)/;
 const MAX_INDENT = 99;
 
@@ -134,7 +138,7 @@ function fenceOptions(markdown: string): string {
   }).join("\n");
 }
 
-function fencedNodeAt(markdown: string, offset: number): { node: SyntaxNode; bodyStart: number } | null {
+function fencedNodeAt(markdown: string, offset: number, side: -1 | 1 = 1): { node: SyntaxNode; bodyStart: number } | null {
   if (parsedMarkdown?.text !== markdown) {
     const bodyStart = /^---[ \t]*\n(?:[^\n]*\n)*?---[ \t]*(?:\n|$)/.exec(markdown)?.[0].length ?? 0;
     parsedMarkdown = { text: markdown, bodyStart, tree: parser.parse(markdown.slice(bodyStart)) };
@@ -142,7 +146,7 @@ function fencedNodeAt(markdown: string, offset: number): { node: SyntaxNode; bod
   const { tree, bodyStart } = parsedMarkdown;
   if (offset < bodyStart) return null;
 
-  let node = tree.resolveInner(offset - bodyStart, 1);
+  let node = tree.resolveInner(offset - bodyStart, side);
   while (node.name !== "FencedCode" && node.parent) node = node.parent;
   return node.name === "FencedCode" ? { node, bodyStart } : null;
 }
@@ -193,6 +197,43 @@ function findCopyBoxFence(editor: Editor, wholeSelection: boolean): CopyBoxFence
     if (from.line !== opening.line || !includesEnd) return null;
   }
   return box;
+}
+
+function closingFenceRepairs(editor: Editor, lines: Iterable<number>): EditorChange[] {
+  const markdown = editor.getValue();
+  const changes: EditorChange[] = [];
+  const repaired = new Set<number>();
+  for (const line of lines) {
+    if (line < 0 || line >= editor.lineCount()) continue;
+    const text = editor.getLine(line);
+    const loose = LOOSE_CLOSING.exec(text);
+    if (!loose) continue;
+
+    // A line that is not indented for its list also ends an unclosed fence.
+    const fence = fencedNodeAt(markdown, editor.posToOffset({ line, ch: loose[1].length })) ??
+      (line > 0 ? fencedNodeAt(markdown, editor.posToOffset({ line: line - 1, ch: editor.getLine(line - 1).length }), -1) : null);
+    if (!fence || repaired.has(fence.node.from)) continue;
+    const marks = fence.node.getChildren("CodeMark");
+    const openingLine = editor.offsetToPos(marks[0].from + fence.bodyStart).line;
+    if (openingLine >= line) continue;
+    if (marks.length === 2 && editor.offsetToPos(marks[1].from + fence.bodyStart).line <= line) continue;
+    const opening = FENCE_START.exec(editor.getLine(openingLine));
+    if (!opening || loose[2][0] !== opening[2][0] || loose[2].length < opening[2].length) continue;
+
+    // Continue the opening line's containers, without its list markers.
+    const prefix = opening[1].replace(/(?:[-+*]|\d{1,9}[.)])(?=[ \t])/g, marker => " ".repeat(marker.length));
+    if (loose[1].split(">").length !== prefix.split(">").length) continue;
+    const closing = prefix + opening[2];
+    repaired.add(fence.node.from);
+    if (closing === text) continue;
+    changes.push({ from: { line, ch: 0 }, to: { line, ch: text.length }, text: closing });
+  }
+  return changes;
+}
+
+function repairClosingFences(editor: Editor, lines: Iterable<number>): void {
+  const changes = closingFenceRepairs(editor, lines);
+  if (changes.length) editor.transaction({ changes });
 }
 
 function changeIndent(editor: Editor, box: CopyBoxFence, step: number): void {
@@ -534,6 +575,7 @@ export default class CopyBoxPlugin extends Plugin {
       ])),
       Prec.high(EditorView.domEventHandlers({ paste: trimCopyBoxPaste })),
       EditorView.updateListener.of(update => {
+        if (update.docChanged) this.queueClosingRepair(update);
         if (update.docChanged || update.selectionSet || update.viewportChanged) {
           this.syncLiveOptions(update.view);
         }
@@ -559,7 +601,38 @@ export default class CopyBoxPlugin extends Plugin {
       }
     }));
 
+    // Repair notes that were broken before they were opened.
+    this.registerEvent(this.app.workspace.on("file-open", () => {
+      const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+      if (!view) return;
+      const editor = view.editor;
+      const lines: number[] = [];
+      for (let line = 0; line < editor.lineCount(); line++) {
+        if (LOOSE_CLOSING.test(editor.getLine(line))) lines.push(line);
+      }
+      if (lines.length) repairClosingFences(editor, lines);
+    }));
+
     this.addSettingTab(new CopyBoxSettingTab(this));
+  }
+
+  private queueClosingRepair(update: ViewUpdate): void {
+    if (update.state.readOnly || !update.state.doc.toString().includes("copybox")) return;
+    const doc = update.state.doc;
+    const lines = new Set<number>();
+    update.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+      const last = doc.lineAt(toB).number;
+      for (let line = doc.lineAt(fromB).number; line <= last; line++) {
+        if (LOOSE_CLOSING.test(doc.line(line).text)) lines.add(line - 1);
+      }
+    });
+    if (!lines.size) return;
+    // CodeMirror does not accept a new transaction while it applies an update.
+    window.setTimeout(() => {
+      if (update.view.state.doc !== doc) return;
+      const editor = update.view.state.field(editorInfoField, false)?.editor;
+      if (editor) repairClosingFences(editor, lines);
+    });
   }
 
   updateSetting<K extends keyof CopyBoxSettings>(key: K, value: CopyBoxSettings[K]): void {

@@ -4301,6 +4301,7 @@ var DEFAULTS = {
 var LINE_ENDING = /\r\n|\r|\n/g;
 var LIST_START = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
 var FENCE_START = /^((?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*)(`{3,}|~{3,})[ \t]*copybox(?=[ \t]|$)(.*)$/;
+var LOOSE_CLOSING = /^([ \t\u00a0\u3000>]*)(`{3,}|~{3,})[ \t\u00a0\u3000]*$/;
 var INDENT_ATTRIBUTE = /([ \t]+)indent=(\d+)(?=[ \t]|$)/;
 var MAX_INDENT = 99;
 var COLOR_PROPERTIES = {
@@ -4364,14 +4365,14 @@ function fenceOptions(markdown) {
     return opening ? [opening[3]] : [];
   }).join("\n");
 }
-function fencedNodeAt(markdown, offset) {
+function fencedNodeAt(markdown, offset, side = 1) {
   if (parsedMarkdown?.text !== markdown) {
     const bodyStart2 = /^---[ \t]*\n(?:[^\n]*\n)*?---[ \t]*(?:\n|$)/.exec(markdown)?.[0].length ?? 0;
     parsedMarkdown = { text: markdown, bodyStart: bodyStart2, tree: parser.parse(markdown.slice(bodyStart2)) };
   }
   const { tree, bodyStart } = parsedMarkdown;
   if (offset < bodyStart) return null;
-  let node = tree.resolveInner(offset - bodyStart, 1);
+  let node = tree.resolveInner(offset - bodyStart, side);
   while (node.name !== "FencedCode" && node.parent) node = node.parent;
   return node.name === "FencedCode" ? { node, bodyStart } : null;
 }
@@ -4413,6 +4414,36 @@ function findCopyBoxFence(editor, wholeSelection) {
     if (from.line !== opening.line || !includesEnd) return null;
   }
   return box;
+}
+function closingFenceRepairs(editor, lines) {
+  const markdown = editor.getValue();
+  const changes = [];
+  const repaired = /* @__PURE__ */ new Set();
+  for (const line of lines) {
+    if (line < 0 || line >= editor.lineCount()) continue;
+    const text = editor.getLine(line);
+    const loose = LOOSE_CLOSING.exec(text);
+    if (!loose) continue;
+    const fence = fencedNodeAt(markdown, editor.posToOffset({ line, ch: loose[1].length })) ?? (line > 0 ? fencedNodeAt(markdown, editor.posToOffset({ line: line - 1, ch: editor.getLine(line - 1).length }), -1) : null);
+    if (!fence || repaired.has(fence.node.from)) continue;
+    const marks = fence.node.getChildren("CodeMark");
+    const openingLine = editor.offsetToPos(marks[0].from + fence.bodyStart).line;
+    if (openingLine >= line) continue;
+    if (marks.length === 2 && editor.offsetToPos(marks[1].from + fence.bodyStart).line <= line) continue;
+    const opening = FENCE_START.exec(editor.getLine(openingLine));
+    if (!opening || loose[2][0] !== opening[2][0] || loose[2].length < opening[2].length) continue;
+    const prefix = opening[1].replace(/(?:[-+*]|\d{1,9}[.)])(?=[ \t])/g, (marker) => " ".repeat(marker.length));
+    if (loose[1].split(">").length !== prefix.split(">").length) continue;
+    const closing = prefix + opening[2];
+    repaired.add(fence.node.from);
+    if (closing === text) continue;
+    changes.push({ from: { line, ch: 0 }, to: { line, ch: text.length }, text: closing });
+  }
+  return changes;
+}
+function repairClosingFences(editor, lines) {
+  const changes = closingFenceRepairs(editor, lines);
+  if (changes.length) editor.transaction({ changes });
 }
 function changeIndent(editor, box, step) {
   const level = indentLevel(box.info);
@@ -4702,6 +4733,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       ])),
       import_state.Prec.high(import_view.EditorView.domEventHandlers({ paste: trimCopyBoxPaste })),
       import_view.EditorView.updateListener.of((update) => {
+        if (update.docChanged) this.queueClosingRepair(update);
         if (update.docChanged || update.selectionSet || update.viewportChanged) {
           this.syncLiveOptions(update.view);
         }
@@ -4724,7 +4756,34 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
         }
       }
     }));
+    this.registerEvent(this.app.workspace.on("file-open", () => {
+      const view = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
+      if (!view) return;
+      const editor = view.editor;
+      const lines = [];
+      for (let line = 0; line < editor.lineCount(); line++) {
+        if (LOOSE_CLOSING.test(editor.getLine(line))) lines.push(line);
+      }
+      if (lines.length) repairClosingFences(editor, lines);
+    }));
     this.addSettingTab(new CopyBoxSettingTab(this));
+  }
+  queueClosingRepair(update) {
+    if (update.state.readOnly || !update.state.doc.toString().includes("copybox")) return;
+    const doc = update.state.doc;
+    const lines = /* @__PURE__ */ new Set();
+    update.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+      const last = doc.lineAt(toB).number;
+      for (let line = doc.lineAt(fromB).number; line <= last; line++) {
+        if (LOOSE_CLOSING.test(doc.line(line).text)) lines.add(line - 1);
+      }
+    });
+    if (!lines.size) return;
+    window.setTimeout(() => {
+      if (update.view.state.doc !== doc) return;
+      const editor = update.view.state.field(import_obsidian.editorInfoField, false)?.editor;
+      if (editor) repairClosingFences(editor, lines);
+    });
   }
   updateSetting(key, value) {
     this.settings[key] = value;
