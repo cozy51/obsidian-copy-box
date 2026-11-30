@@ -32,6 +32,7 @@ interface CopyBoxSettings {
   padding: number;
   outerMargin: number;
   indentWidth: number;
+  defaultIndent: number;
   iconOnHover: boolean;
   clickToCopy: boolean;
   showTitle: boolean;
@@ -47,6 +48,7 @@ const DEFAULTS: CopyBoxSettings = {
   padding: 12,
   outerMargin: 4,
   indentWidth: 24,
+  defaultIndent: 1,
   iconOnHover: false,
   clickToCopy: false,
   showTitle: false,
@@ -335,7 +337,7 @@ function listContinuationIndent(editor: Editor, line: number, indent: string): s
   return width < 4 ? indent : "";
 }
 
-function insertCopyBox(editor: Editor, text: string): void {
+function insertCopyBox(editor: Editor, text: string, level: number): void {
   const from = editor.getCursor("from");
   const to = editor.getCursor("to");
   const original = editor.getLine(from.line);
@@ -378,7 +380,7 @@ function insertCopyBox(editor: Editor, text: string): void {
   const fence = "`".repeat(fenceWidth);
   const { lines, info } = encodeLineEndings(text);
   const body = lines.map(line => indent + line).join("\n");
-  const replacement = openingPrefix + fence + "copybox indent=0" + info + "\n" + body +
+  const replacement = openingPrefix + fence + "copybox indent=" + level + info + "\n" + body +
     "\n" + indent + fence + closingSuffix;
 
   editor.replaceRange(replacement, replaceFrom, replaceTo);
@@ -530,14 +532,14 @@ export default class CopyBoxPlugin extends Plugin {
     this.addCommand({
       id: "insert",
       name: "空のボックスを挿入",
-      editorCallback: editor => insertCopyBox(editor, ""),
+      editorCallback: editor => insertCopyBox(editor, "", this.settings.defaultIndent),
     });
     this.addCommand({
       id: "convert-selection",
       name: "選択テキストをボックスに変換",
       editorCheckCallback: (checking, editor) => {
         if (!editor.somethingSelected()) return false;
-        if (!checking) insertCopyBox(editor, editor.getSelection());
+        if (!checking) insertCopyBox(editor, editor.getSelection(), this.settings.defaultIndent);
         return true;
       },
     });
@@ -704,7 +706,7 @@ export default class CopyBoxPlugin extends Plugin {
       new Notice("クリップボードにテキストがありません。");
       return;
     }
-    insertCopyBox(editor, text);
+    insertCopyBox(editor, text, this.settings.defaultIndent);
   }
 }
 
@@ -747,6 +749,11 @@ class CopyBoxSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName("1段あたりのインデント幅").setDesc("4〜64 px").addSlider(slider =>
       slider.setLimits(4, 64, 1).setValue(this.plugin.settings.indentWidth).setDynamicTooltip()
         .onChange(value => this.plugin.updateSetting("indentWidth", value)));
+    new Setting(containerEl).setName("新しいボックスのインデント")
+      .setDesc("コマンドで作るボックスの段数です。0〜10段。作成後は Tab / Shift+Tab で変更できます。")
+      .addSlider(slider =>
+        slider.setLimits(0, 10, 1).setValue(this.plugin.settings.defaultIndent).setDynamicTooltip()
+          .onChange(value => this.plugin.updateSetting("defaultIndent", value)));
     new Setting(containerEl).setName("コピーアイコン").addDropdown(dropdown =>
       dropdown.addOption("always", "常に表示").addOption("hover", "マウスホバー時に表示")
         .setValue(this.plugin.settings.iconOnHover ? "hover" : "always")
