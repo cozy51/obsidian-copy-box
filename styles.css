@@ -82,10 +82,6 @@
   block-size: 16px;
 }
 
-.cm-lang-copybox > .block-language-copybox {
-  margin-inline-start: min(50%, var(--copy-box-list-margin, 0px));
-}
-
 .cm-lang-copybox > .block-language-copybox > .copy-box {
   padding-inline-end: max(var(--copy-box-padding, 12px), 64px);
 }
