@@ -25,7 +25,14 @@ import {
   setTooltip,
 } from "obsidian";
 
+type DesignPreset = "classic" | "modern-blue" | "modern-purple" | "minimal" | "custom";
+type Palette = Exclude<DesignPreset, "custom">;
+type ShadowLevel = "none" | "weak" | "medium" | "strong";
+
 interface CopyBoxSettings {
+  preset: DesignPreset;
+  // The preset whose theme-aware colors apply where a color setting is empty.
+  palette: Palette;
   background: string;
   color: string;
   fontSize: string;
@@ -40,15 +47,27 @@ interface CopyBoxSettings {
   clickToCopy: boolean;
   showTitle: boolean;
   collapseLines: number;
+  gradient: boolean;
+  gradientStart: string;
+  gradientEnd: string;
+  gradientAngle: number;
+  accent: boolean;
+  accentGradient: boolean;
+  accentColor: string;
+  accentEndColor: string;
+  accentWidth: number;
+  shadow: ShadowLevel;
 }
 
 const DEFAULTS: CopyBoxSettings = {
+  preset: "modern-purple",
+  palette: "modern-purple",
   background: "",
   color: "",
   fontSize: "",
   border: false,
   borderColor: "",
-  radius: 8,
+  radius: 10,
   padding: 12,
   outerMargin: 4,
   indentWidth: 24,
@@ -57,7 +76,76 @@ const DEFAULTS: CopyBoxSettings = {
   clickToCopy: false,
   showTitle: false,
   collapseLines: 20,
+  gradient: true,
+  gradientStart: "",
+  gradientEnd: "",
+  gradientAngle: 135,
+  accent: true,
+  accentGradient: true,
+  accentColor: "",
+  accentEndColor: "",
+  accentWidth: 3,
+  shadow: "weak",
 };
+
+const CLEARED_COLORS = {
+  background: "",
+  color: "",
+  borderColor: "",
+  gradientStart: "",
+  gradientEnd: "",
+  accentColor: "",
+  accentEndColor: "",
+} satisfies Partial<CopyBoxSettings>;
+
+const PRESETS: Record<Palette, { name: string; settings: Partial<CopyBoxSettings> }> = {
+  "classic": {
+    name: "Classic（従来のデザイン）",
+    settings: { gradient: false, accent: false, shadow: "none", border: false, radius: 8 },
+  },
+  "modern-blue": {
+    name: "Modern Blue（薄いブルーのグラデーション）",
+    settings: {
+      gradient: true, gradientAngle: 135, accent: true, accentGradient: false, accentWidth: 3,
+      shadow: "weak", border: false, radius: 10,
+    },
+  },
+  "modern-purple": {
+    name: "Modern Purple（薄い青紫のグラデーション）",
+    settings: {
+      gradient: true, gradientAngle: 135, accent: true, accentGradient: true, accentWidth: 3,
+      shadow: "weak", border: false, radius: 10,
+    },
+  },
+  "minimal": {
+    name: "Minimal（単色・細い枠線・影なし）",
+    settings: { gradient: false, accent: false, shadow: "none", border: true, radius: 6 },
+  },
+};
+
+// Changing one of these by hand turns the preset into Custom.
+const DESIGN_KEYS = new Set<keyof CopyBoxSettings>([
+  ...Object.keys(CLEARED_COLORS) as (keyof CopyBoxSettings)[],
+  "border", "radius", "gradient", "gradientAngle", "accent", "accentGradient", "accentWidth", "shadow",
+]);
+
+// Settings saved before design presets existed keep their look.
+function migrateSettings(saved: Partial<CopyBoxSettings> | null): CopyBoxSettings {
+  if (!saved || typeof saved !== "object") return { ...DEFAULTS };
+  if ("preset" in saved) return { ...DEFAULTS, ...saved };
+  const customized = Boolean(saved.background || saved.color || saved.borderColor || saved.border ||
+    (saved.radius !== undefined && saved.radius !== 8));
+  return {
+    ...DEFAULTS,
+    radius: 8,
+    ...saved,
+    preset: customized ? "custom" : "classic",
+    palette: "classic",
+    gradient: false,
+    accent: false,
+    shadow: "none",
+  };
+}
 
 const LINE_ENDING = /\r\n|\r|\n/g;
 const LIST_START = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
@@ -72,17 +160,44 @@ const EXCLUDE_FLAG = /(?:^|[ \t])exclude(?=[ \t]|$)/i;
 const CODEBLOCK_CUSTOMIZER = "codeblock-customizer";
 const MAX_INDENT = 99;
 
-const COLOR_PROPERTIES = {
-  background: "backgroundColor",
-  color: "color",
-  borderColor: "borderTopColor",
+// Each color setting, the variable it sets, and the resolved color that the box shows.
+const COLOR_VARIABLES = {
+  background: ["--copy-box-background", "--copy-box-effective-background"],
+  color: ["--copy-box-color", "--copy-box-effective-color"],
+  borderColor: ["--copy-box-border-color", "--copy-box-effective-border"],
+  gradientStart: ["--copy-box-gradient-start", "--copy-box-effective-start"],
+  gradientEnd: ["--copy-box-gradient-end", "--copy-box-effective-end"],
+  accentColor: ["--copy-box-accent-color", "--copy-box-effective-accent"],
+  accentEndColor: ["--copy-box-accent-end-color", "--copy-box-effective-accent-end"],
 } as const;
-type BoxColorSetting = keyof typeof COLOR_PROPERTIES;
+type BoxColorSetting = keyof typeof COLOR_VARIABLES;
 
-function applyBoxColors(element: HTMLElement, settings: CopyBoxSettings): void {
-  element.style.setProperty("--copy-box-background", settings.background);
-  element.style.setProperty("--copy-box-color", settings.color);
-  element.style.setProperty("--copy-box-border-color", settings.borderColor);
+// An empty setting removes its variable, so the preset or theme color applies.
+function applyBoxStyle(element: HTMLElement, settings: CopyBoxSettings): void {
+  const { style, classList } = element;
+  for (const key of Object.keys(COLOR_VARIABLES) as BoxColorSetting[]) {
+    style.setProperty(COLOR_VARIABLES[key][0], settings[key]);
+  }
+  style.setProperty("--copy-box-font-size", settings.fontSize ? settings.fontSize + "px" : "");
+  style.setProperty("--copy-box-radius", settings.radius + "px");
+  style.setProperty("--copy-box-padding", settings.padding + "px");
+  style.setProperty("--copy-box-outer-margin", settings.outerMargin + "px");
+  style.setProperty("--copy-box-indent-width", settings.indentWidth + "px");
+  style.setProperty("--copy-box-gradient-angle", settings.gradientAngle + "deg");
+  style.setProperty("--copy-box-accent-width", settings.accentWidth + "px");
+
+  for (const palette of Object.keys(PRESETS)) {
+    classList.toggle("copy-box-palette-" + palette, palette === settings.palette);
+  }
+  for (const shadow of ["weak", "medium", "strong"]) {
+    classList.toggle("copy-box-shadow-" + shadow, shadow === settings.shadow);
+  }
+  classList.toggle("copy-box-gradient", settings.gradient);
+  classList.toggle("copy-box-accent", settings.accent);
+  classList.toggle("copy-box-accent-gradient", settings.accentGradient);
+  classList.toggle("copy-box-bordered", settings.border);
+  classList.toggle("copy-box-hover-icon", settings.iconOnHover);
+  classList.toggle("copy-box-clickable", settings.clickToCopy);
 }
 
 interface CopyBoxFence {
@@ -691,6 +806,7 @@ class CopyBoxRender extends MarkdownRenderChild {
   private content!: HTMLDivElement;
   private expandButtons: HTMLButtonElement[] = [];
   private expanded = false;
+  private copiedTimer = 0;
 
   constructor(
     containerEl: HTMLElement,
@@ -805,6 +921,7 @@ class CopyBoxRender extends MarkdownRenderChild {
   }
 
   onunload(): void {
+    if (this.copiedTimer) this.box.ownerDocument.defaultView?.clearTimeout(this.copiedTimer);
     this.plugin.rendered.delete(this);
     this.box?.remove();
   }
@@ -816,18 +933,8 @@ class CopyBoxRender extends MarkdownRenderChild {
   }
 
   applySettings(): void {
-    const { fontSize, radius, padding, outerMargin, indentWidth, border, iconOnHover, clickToCopy, showTitle } =
-      this.plugin.settings;
-    applyBoxColors(this.box, this.plugin.settings);
-    this.box.style.setProperty("--copy-box-font-size", fontSize ? fontSize + "px" : "");
-    this.box.style.setProperty("--copy-box-radius", radius + "px");
-    this.box.style.setProperty("--copy-box-padding", padding + "px");
-    this.box.style.setProperty("--copy-box-outer-margin", outerMargin + "px");
-    this.box.style.setProperty("--copy-box-indent-width", indentWidth + "px");
-    this.box.classList.toggle("copy-box-bordered", border);
-    this.box.classList.toggle("copy-box-hover-icon", iconOnHover);
-    this.box.classList.toggle("copy-box-clickable", clickToCopy);
-    this.title.hidden = !showTitle;
+    applyBoxStyle(this.box, this.plugin.settings);
+    this.title.hidden = !this.plugin.settings.showTitle;
     this.updateCollapse();
   }
 
@@ -854,11 +961,28 @@ class CopyBoxRender extends MarkdownRenderChild {
     }
   }
 
+  // Show a check mark on the copy button for a moment.
+  private showCopied(): void {
+    const view = this.box.ownerDocument.defaultView;
+    if (!view) return;
+    if (this.copiedTimer) view.clearTimeout(this.copiedTimer);
+    setIcon(this.button, "check");
+    this.button.addClass("copy-box-copied");
+    this.button.setAttribute("aria-label", "コピーしました");
+    this.copiedTimer = view.setTimeout(() => {
+      this.copiedTimer = 0;
+      setIcon(this.button, "copy");
+      this.button.removeClass("copy-box-copied");
+      this.button.setAttribute("aria-label", "テキストをコピー");
+    }, 1500);
+  }
+
   private async copy(): Promise<void> {
     try {
       const clipboard = this.box.ownerDocument.defaultView?.navigator.clipboard;
       if (!clipboard) throw new Error("Clipboard unavailable");
       await clipboard.writeText(restoreLineEndings(this.text, this.info));
+      this.showCopied();
       new Notice("コピーしました");
     } catch {
       new Notice("コピーできませんでした。クリップボードへのアクセスを確認してください。");
@@ -874,7 +998,7 @@ export default class CopyBoxPlugin extends Plugin {
   private saveQueue = Promise.resolve();
 
   async onload(): Promise<void> {
-    this.settings = { ...DEFAULTS, ...await this.loadData() };
+    this.settings = migrateSettings(await this.loadData() as Partial<CopyBoxSettings> | null);
 
     // In reading view and rendered list sections, Obsidian has already removed
     // container indentation from the generated <code> element.
@@ -1052,8 +1176,29 @@ export default class CopyBoxPlugin extends Plugin {
     return useTab === false ? " ".repeat(tabSize || 4) : "\t";
   }
 
+  // Lets the settings tab show Custom when a design setting changes by hand.
+  onPresetChange?: () => void;
+
   updateSetting<K extends keyof CopyBoxSettings>(key: K, value: CopyBoxSettings[K]): void {
     this.settings[key] = value;
+    if (DESIGN_KEYS.has(key) && this.settings.preset !== "custom") {
+      this.settings.preset = "custom";
+      this.onPresetChange?.();
+    }
+    this.saveSettings();
+  }
+
+  // Choosing a preset replaces the design settings and color overrides with its own.
+  applyPreset(preset: DesignPreset): void {
+    if (preset === "custom") {
+      this.settings.preset = "custom";
+    } else {
+      Object.assign(this.settings, PRESETS[preset].settings, CLEARED_COLORS, { preset, palette: preset });
+    }
+    this.saveSettings();
+  }
+
+  private saveSettings(): void {
     for (const box of this.rendered) box.applySettings();
     const snapshot = { ...this.settings };
     this.saveQueue = this.saveQueue.then(async () => {
@@ -1213,17 +1358,89 @@ export default class CopyBoxPlugin extends Plugin {
   }
 }
 
+const PREVIEW_TEXT = "\\\\server\\shared\\製造\\item_A*01\nhttps://example.com/parts/item_A\n品番 AB-1234_5  （コピー時は元の空白・記号を保持します）";
+
 class CopyBoxSettingTab extends PluginSettingTab {
+  private preview?: CopyBoxRender;
+
   constructor(private readonly plugin: CopyBoxPlugin) {
     super(plugin.app, plugin);
   }
 
+  hide(): void {
+    this.releasePreview();
+    super.hide();
+  }
+
+  private releasePreview(): void {
+    this.preview?.unload();
+    this.preview = undefined;
+    this.plugin.onPresetChange = undefined;
+  }
+
   display(): void {
     const { containerEl } = this;
+    this.releasePreview();
     containerEl.empty();
 
-    this.addColorSetting("background", "背景色");
+    // A real box that follows every change, kept in view while the settings scroll.
+    const previewHost = containerEl.createDiv({ cls: "copy-box-settings-preview" });
+    previewHost.createDiv({ cls: "copy-box-settings-preview-label", text: "プレビュー" });
+    this.preview = new CopyBoxRender(previewHost.createDiv(), this.plugin, PREVIEW_TEXT, " indent=0", "", 0);
+    this.preview.load();
+
+    new Setting(containerEl).setName("デザイン").setHeading();
+    new Setting(containerEl).setName("プリセット")
+      .setDesc("選ぶと、背景・アクセントライン・影・枠線・角丸と各色をプリセットの値に置き換えます。" +
+        "選んだあとも個別に変更でき、その場合は Custom になります。")
+      .addDropdown(dropdown => {
+        for (const [key, preset] of Object.entries(PRESETS)) dropdown.addOption(key, preset.name);
+        dropdown.addOption("custom", "Custom（個別設定）");
+        dropdown.setValue(this.plugin.settings.preset).onChange(value => {
+          this.plugin.applyPreset(value as DesignPreset);
+          // Refresh the color swatches and controls with the preset values.
+          if (value !== "custom") this.display();
+        });
+        this.plugin.onPresetChange = () => dropdown.setValue(this.plugin.settings.preset);
+      });
+
+    new Setting(containerEl).setName("背景").setHeading();
+    new Setting(containerEl).setName("グラデーション背景").addToggle(toggle =>
+      toggle.setValue(this.plugin.settings.gradient).onChange(value => this.plugin.updateSetting("gradient", value)));
+    this.addColorSetting("gradientStart", "グラデーションの開始色");
+    this.addColorSetting("gradientEnd", "グラデーションの終了色");
+    new Setting(containerEl).setName("グラデーションの角度").setDesc("0〜360 度（初期値 135 度）").addSlider(slider =>
+      slider.setLimits(0, 360, 5).setValue(this.plugin.settings.gradientAngle).setDynamicTooltip()
+        .onChange(value => this.plugin.updateSetting("gradientAngle", value)));
+    this.addColorSetting("background", "背景色", "グラデーション背景がオフのときに使います。");
     this.addColorSetting("color", "文字色");
+
+    new Setting(containerEl).setName("アクセントライン").setHeading();
+    new Setting(containerEl).setName("左側のアクセントライン").addToggle(toggle =>
+      toggle.setValue(this.plugin.settings.accent).onChange(value => this.plugin.updateSetting("accent", value)));
+    new Setting(containerEl).setName("ラインの色の種類").addDropdown(dropdown =>
+      dropdown.addOption("solid", "単色").addOption("gradient", "グラデーション")
+        .setValue(this.plugin.settings.accentGradient ? "gradient" : "solid")
+        .onChange(value => this.plugin.updateSetting("accentGradient", value === "gradient")));
+    this.addColorSetting("accentColor", "ラインの色", "グラデーションのときは上端の色です。");
+    this.addColorSetting("accentEndColor", "ラインの終了色", "グラデーションのときの下端の色です。");
+    new Setting(containerEl).setName("ラインの幅").setDesc("1〜8 px（初期値 3 px）").addSlider(slider =>
+      slider.setLimits(1, 8, 1).setValue(this.plugin.settings.accentWidth).setDynamicTooltip()
+        .onChange(value => this.plugin.updateSetting("accentWidth", value)));
+
+    new Setting(containerEl).setName("影と枠線").setHeading();
+    new Setting(containerEl).setName("影").addDropdown(dropdown =>
+      dropdown.addOption("none", "なし").addOption("weak", "弱い").addOption("medium", "中程度")
+        .addOption("strong", "強い").setValue(this.plugin.settings.shadow)
+        .onChange(value => this.plugin.updateSetting("shadow", value as ShadowLevel)));
+    new Setting(containerEl).setName("枠線").addToggle(toggle =>
+      toggle.setValue(this.plugin.settings.border).onChange(value => this.plugin.updateSetting("border", value)));
+    this.addColorSetting("borderColor", "枠線色", "枠線をオンにすると、選んだ色が適用されます。");
+    new Setting(containerEl).setName("角丸").setDesc("0〜32 px").addSlider(slider =>
+      slider.setLimits(0, 32, 1).setValue(this.plugin.settings.radius).setDynamicTooltip()
+        .onChange(value => this.plugin.updateSetting("radius", value)));
+
+    new Setting(containerEl).setName("文字と余白").setHeading();
     new Setting(containerEl)
       .setName("文字サイズ")
       .setDesc("8〜48 px の整数を指定できます。空欄なら本文に合わせます。")
@@ -1236,19 +1453,14 @@ class CopyBoxSettingTab extends PluginSettingTab {
           if (accepted) this.plugin.updateSetting("fontSize", value);
         });
       });
-
-    new Setting(containerEl).setName("枠線").addToggle(toggle =>
-      toggle.setValue(this.plugin.settings.border).onChange(value => this.plugin.updateSetting("border", value)));
-    this.addColorSetting("borderColor", "枠線色", "枠線をオンにすると、選んだ色が適用されます。");
-    new Setting(containerEl).setName("角丸").setDesc("0〜32 px").addSlider(slider =>
-      slider.setLimits(0, 32, 1).setValue(this.plugin.settings.radius).setDynamicTooltip()
-        .onChange(value => this.plugin.updateSetting("radius", value)));
     new Setting(containerEl).setName("ボックス内の余白").setDesc("0〜32 px").addSlider(slider =>
       slider.setLimits(0, 32, 1).setValue(this.plugin.settings.padding).setDynamicTooltip()
         .onChange(value => this.plugin.updateSetting("padding", value)));
     new Setting(containerEl).setName("ボックス外側の上下余白").setDesc("0〜32 px").addSlider(slider =>
       slider.setLimits(0, 32, 1).setValue(this.plugin.settings.outerMargin).setDynamicTooltip()
         .onChange(value => this.plugin.updateSetting("outerMargin", value)));
+
+    new Setting(containerEl).setName("配置と操作").setHeading();
     new Setting(containerEl).setName("1段あたりのインデント幅").setDesc("4〜64 px").addSlider(slider =>
       slider.setLimits(4, 64, 1).setValue(this.plugin.settings.indentWidth).setDynamicTooltip()
         .onChange(value => this.plugin.updateSetting("indentWidth", value)));
@@ -1287,7 +1499,7 @@ class CopyBoxSettingTab extends PluginSettingTab {
       });
       setting.controlEl.querySelector('input[type="color"]')?.setAttribute("aria-label", name);
     }).addButton(button => {
-      reset = button.setButtonText("テーマに戻す").setTooltip(name + "をテーマに戻す")
+      reset = button.setButtonText("既定に戻す").setTooltip(name + "をプリセット・テーマの色に戻す")
         .setDisabled(!this.plugin.settings[key]).onClick(() => {
           this.plugin.updateSetting(key, "");
           updatingSwatch = true;
@@ -1300,9 +1512,9 @@ class CopyBoxSettingTab extends PluginSettingTab {
 
   private readSwatchColor(key: BoxColorSetting): RGB {
     const doc = this.containerEl.ownerDocument;
-    const sample = this.containerEl.createDiv({ cls: "copy-box copy-box-bordered", attr: { hidden: "" } });
-    applyBoxColors(sample, this.plugin.settings);
-    const color = doc.defaultView?.getComputedStyle(sample)[COLOR_PROPERTIES[key]];
+    const sample = this.containerEl.createDiv({ cls: "copy-box", attr: { hidden: "" } });
+    applyBoxStyle(sample, this.plugin.settings);
+    const color = doc.defaultView?.getComputedStyle(sample).getPropertyValue(COLOR_VARIABLES[key][1]).trim();
     sample.remove();
 
     // A native color picker takes RGB. Resolve existing CSS colors in the current theme.
