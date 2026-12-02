@@ -44,6 +44,34 @@
   user-select: text;
 }
 
+.copy-box-text.copy-box-collapsed {
+  max-block-size: calc(var(--copy-box-collapse-lines, 20) * 1lh);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2lh), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 2lh), transparent);
+}
+
+.copy-box > button.copy-box-expand {
+  display: block;
+  margin-block-start: 4px;
+  padding: 0;
+  block-size: auto;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-accent);
+  font-size: var(--font-ui-small, 0.9em);
+  cursor: pointer;
+}
+
+.copy-box > button.copy-box-expand:hover {
+  text-decoration: underline;
+}
+
+.copy-box > button.copy-box-expand[hidden] {
+  display: none;
+}
+
 .copy-box-clickable {
   cursor: pointer;
 }
