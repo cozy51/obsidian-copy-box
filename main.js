@@ -4304,6 +4304,8 @@ var LIST_START = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
 var FENCE_START = /^((?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*)(`{3,}|~{3,})[ \t]*copybox(?=[ \t]|$)(.*)$/;
 var LOOSE_CLOSING = /^([ \t\u00a0\u3000>]*)(`{3,}|~{3,})[ \t\u00a0\u3000]*$/;
 var INDENT_ATTRIBUTE = /([ \t]+)indent=(\d+)(?=[ \t]|$)/;
+var EXCLUDE_FLAG = /(?:^|[ \t])exclude(?=[ \t]|$)/i;
+var CODEBLOCK_CUSTOMIZER = "codeblock-customizer";
 var MAX_INDENT = 99;
 var COLOR_PROPERTIES = {
   background: "backgroundColor",
@@ -4436,6 +4438,22 @@ function repairClosingFences(editor, lines) {
   const changes = closingFenceRepairs(editor, lines);
   if (changes.length) editor.transaction({ changes });
 }
+function appendFenceOption(info, option) {
+  return info.replace(/[ \t]*$/, (trailing) => " " + option + trailing);
+}
+function excludeFromCodeblockCustomizer(editor) {
+  const changes = [];
+  for (let line = 0; line < editor.lineCount(); line++) {
+    const text = editor.getLine(line);
+    const opening = FENCE_START.exec(text);
+    if (!opening || EXCLUDE_FLAG.test(opening[3])) continue;
+    const box = copyBoxFenceAt(editor, { line, ch: opening[1].length + 1 });
+    if (!box || box.opening.line !== line) continue;
+    const from = text.length - opening[3].length;
+    changes.push({ from: { line, ch: from }, to: { line, ch: text.length }, text: appendFenceOption(opening[3], "exclude") });
+  }
+  if (changes.length) editor.transaction({ changes });
+}
 function changeIndent(editor, box, step) {
   const level = indentLevel(box.info);
   const next = Math.max(0, Math.min(MAX_INDENT, level + step));
@@ -4444,7 +4462,7 @@ function changeIndent(editor, box, step) {
   if (INDENT_ATTRIBUTE.test(box.info)) {
     info = box.info.replace(INDENT_ATTRIBUTE, "$1indent=" + next);
   } else {
-    info = box.info.replace(/[ \t]*$/, (trailing) => " indent=" + next + trailing);
+    info = appendFenceOption(box.info, "indent=" + next);
   }
   const line = box.opening.line;
   const end = editor.getLine(line).length;
@@ -4574,7 +4592,7 @@ function listContinuationIndent(editor, line, indent) {
   }
   return width < 4 ? indent : "";
 }
-function insertCopyBox(editor, text, level) {
+function insertCopyBox(editor, text, level, exclude) {
   const from = editor.getCursor("from");
   const to = editor.getCursor("to");
   const original = editor.getLine(from.line);
@@ -4609,7 +4627,8 @@ function insertCopyBox(editor, text, level) {
   const fence = "`".repeat(fenceWidth);
   const { lines, info } = encodeLineEndings(text);
   const body = lines.map((line) => indent + line).join("\n");
-  const replacement = openingPrefix + fence + "copybox indent=" + level + info + "\n" + body + "\n" + indent + fence + closingSuffix;
+  const options = " indent=" + level + info + (exclude ? " exclude" : "");
+  const replacement = openingPrefix + fence + "copybox" + options + "\n" + body + "\n" + indent + fence + closingSuffix;
   editor.replaceRange(replacement, replaceFrom, replaceTo);
   const firstContentLine = from.line + (openingPrefix.startsWith("\n") ? 2 : 1);
   editor.setCursor({ line: firstContentLine, ch: indent.length });
@@ -4755,14 +4774,14 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     this.addCommand({
       id: "insert",
       name: "\u7A7A\u306E\u30DC\u30C3\u30AF\u30B9\u3092\u633F\u5165",
-      editorCallback: (editor) => insertCopyBox(editor, "", this.settings.defaultIndent)
+      editorCallback: (editor) => this.insertBox(editor, "")
     });
     this.addCommand({
       id: "convert-selection",
       name: "\u9078\u629E\u30C6\u30AD\u30B9\u30C8\u3092\u30DC\u30C3\u30AF\u30B9\u306B\u5909\u63DB",
       editorCheckCallback: (checking, editor) => {
         if (!editor.somethingSelected()) return false;
-        if (!checking) insertCopyBox(editor, editor.getSelection(), this.settings.defaultIndent);
+        if (!checking) this.insertBox(editor, editor.getSelection());
         return true;
       }
     });
@@ -4834,6 +4853,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
         if (LOOSE_CLOSING.test(editor.getLine(line))) lines.push(line);
       }
       if (lines.length) repairClosingFences(editor, lines);
+      if (this.codeblockCustomizerEnabled()) excludeFromCodeblockCustomizer(editor);
     }));
     this.addSettingTab(new CopyBoxSettingTab(this));
   }
@@ -4853,6 +4873,13 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       const editor = update.view.state.field(import_obsidian.editorInfoField, false)?.editor;
       if (editor) repairClosingFences(editor, lines);
     });
+  }
+  codeblockCustomizerEnabled() {
+    const plugins = this.app.plugins;
+    return plugins?.enabledPlugins?.has(CODEBLOCK_CUSTOMIZER) ?? false;
+  }
+  insertBox(editor, text) {
+    insertCopyBox(editor, text, this.settings.defaultIndent, this.codeblockCustomizerEnabled());
   }
   indentUnit() {
     const vault = this.app.vault;
@@ -4914,7 +4941,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       new import_obsidian.Notice("\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u306B\u30C6\u30AD\u30B9\u30C8\u304C\u3042\u308A\u307E\u305B\u3093\u3002");
       return;
     }
-    insertCopyBox(editor, text, this.settings.defaultIndent);
+    this.insertBox(editor, text);
   }
 };
 var CopyBoxSettingTab = class extends import_obsidian.PluginSettingTab {
