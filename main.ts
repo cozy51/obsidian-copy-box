@@ -39,6 +39,7 @@ interface CopyBoxSettings {
   iconOnHover: boolean;
   clickToCopy: boolean;
   showTitle: boolean;
+  collapseLines: number;
 }
 
 const DEFAULTS: CopyBoxSettings = {
@@ -55,6 +56,7 @@ const DEFAULTS: CopyBoxSettings = {
   iconOnHover: false,
   clickToCopy: false,
   showTitle: false,
+  collapseLines: 20,
 };
 
 const LINE_ENDING = /\r\n|\r|\n/g;
@@ -686,6 +688,9 @@ class CopyBoxRender extends MarkdownRenderChild {
   private box!: HTMLDivElement;
   private button!: HTMLButtonElement;
   private title!: HTMLDivElement;
+  private content!: HTMLDivElement;
+  private expandButton!: HTMLButtonElement;
+  private expanded = false;
 
   constructor(
     containerEl: HTMLElement,
@@ -734,8 +739,23 @@ class CopyBoxRender extends MarkdownRenderChild {
       this.registerDomEvent(this.box, "contextmenu", showMenu);
     }
 
-    const content = this.box.createDiv({ cls: "copy-box-text" });
-    content.textContent = this.text;
+    this.content = this.box.createDiv({ cls: "copy-box-text" });
+    this.content.textContent = this.text;
+
+    // Long text shows only its first lines until the box is expanded.
+    this.expandButton = this.box.createEl("button", { cls: "copy-box-expand", attr: { type: "button" } });
+    this.expandButton.hidden = true;
+    this.registerDomEvent(this.expandButton, "click", event => {
+      event.stopPropagation();
+      this.expanded = !this.expanded;
+      this.updateCollapse();
+    });
+    const view = this.containerEl.ownerDocument.defaultView;
+    if (view) {
+      const observer = new view.ResizeObserver(() => this.updateCollapse());
+      observer.observe(this.content);
+      this.register(() => observer.disconnect());
+    }
 
     this.registerDomEvent(this.button, "click", event => {
       event.stopPropagation();
@@ -802,6 +822,28 @@ class CopyBoxRender extends MarkdownRenderChild {
     this.box.classList.toggle("copy-box-hover-icon", iconOnHover);
     this.box.classList.toggle("copy-box-clickable", clickToCopy);
     this.title.hidden = !showTitle;
+    this.updateCollapse();
+  }
+
+  private updateCollapse(): void {
+    const lines = this.plugin.settings.collapseLines;
+    const view = this.containerEl.ownerDocument.defaultView;
+    if (!this.content || !view) return;
+    const style = view.getComputedStyle(this.content);
+    const lineHeight = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 16) * 1.5;
+    // Count wrapped lines too, and do not hide just one or two lines.
+    const overflowing = lines > 0 && this.content.scrollHeight > lineHeight * (lines + 2);
+    const collapsed = overflowing && !this.expanded;
+    this.content.style.setProperty("--copy-box-collapse-lines", String(lines));
+    if (this.content.classList.contains("copy-box-collapsed") !== collapsed) {
+      this.content.classList.toggle("copy-box-collapsed", collapsed);
+    }
+    this.expandButton.hidden = !overflowing;
+    const label = this.expanded ? "折りたたむ" : "すべて表示（" + this.text.split("\n").length + " 行）";
+    if (this.expandButton.textContent !== label) {
+      this.expandButton.textContent = label;
+      this.expandButton.setAttribute("aria-expanded", String(this.expanded));
+    }
   }
 
   private async copy(): Promise<void> {
@@ -1214,6 +1256,11 @@ class CopyBoxSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName("ボックス全体をクリックしてコピー").addToggle(toggle =>
       toggle.setValue(this.plugin.settings.clickToCopy)
         .onChange(value => this.plugin.updateSetting("clickToCopy", value)));
+    new Setting(containerEl).setName("長いボックスを折りたたむ行数")
+      .setDesc("この行数を超えるボックスは先頭だけを表示し、「すべて表示」で展開します。0 で折りたたみません。")
+      .addSlider(slider =>
+        slider.setLimits(0, 100, 1).setValue(this.plugin.settings.collapseLines).setDynamicTooltip()
+          .onChange(value => this.plugin.updateSetting("collapseLines", value)));
     new Setting(containerEl).setName("タイトルを表示").addToggle(toggle =>
       toggle.setValue(this.plugin.settings.showTitle)
         .onChange(value => this.plugin.updateSetting("showTitle", value)));

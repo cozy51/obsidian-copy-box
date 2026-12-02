@@ -4297,7 +4297,8 @@ var DEFAULTS = {
   defaultIndent: 1,
   iconOnHover: false,
   clickToCopy: false,
-  showTitle: false
+  showTitle: false,
+  collapseLines: 20
 };
 var LINE_ENDING = /\r\n|\r|\n/g;
 var LIST_START = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
@@ -4817,6 +4818,7 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     this.sourcePath = sourcePath;
     this.relativeLine = relativeLine;
     this.sourceLine = sourceLine;
+    this.expanded = false;
   }
   onload() {
     this.box = this.containerEl.createDiv({ cls: "copy-box" });
@@ -4850,8 +4852,21 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
       this.registerDomEvent(more, "click", showMenu);
       this.registerDomEvent(this.box, "contextmenu", showMenu);
     }
-    const content2 = this.box.createDiv({ cls: "copy-box-text" });
-    content2.textContent = this.text;
+    this.content = this.box.createDiv({ cls: "copy-box-text" });
+    this.content.textContent = this.text;
+    this.expandButton = this.box.createEl("button", { cls: "copy-box-expand", attr: { type: "button" } });
+    this.expandButton.hidden = true;
+    this.registerDomEvent(this.expandButton, "click", (event) => {
+      event.stopPropagation();
+      this.expanded = !this.expanded;
+      this.updateCollapse();
+    });
+    const view = this.containerEl.ownerDocument.defaultView;
+    if (view) {
+      const observer = new view.ResizeObserver(() => this.updateCollapse());
+      observer.observe(this.content);
+      this.register(() => observer.disconnect());
+    }
     this.registerDomEvent(this.button, "click", (event) => {
       event.stopPropagation();
       void this.copy();
@@ -4909,6 +4924,26 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     this.box.classList.toggle("copy-box-hover-icon", iconOnHover);
     this.box.classList.toggle("copy-box-clickable", clickToCopy);
     this.title.hidden = !showTitle;
+    this.updateCollapse();
+  }
+  updateCollapse() {
+    const lines = this.plugin.settings.collapseLines;
+    const view = this.containerEl.ownerDocument.defaultView;
+    if (!this.content || !view) return;
+    const style = view.getComputedStyle(this.content);
+    const lineHeight = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 16) * 1.5;
+    const overflowing = lines > 0 && this.content.scrollHeight > lineHeight * (lines + 2);
+    const collapsed = overflowing && !this.expanded;
+    this.content.style.setProperty("--copy-box-collapse-lines", String(lines));
+    if (this.content.classList.contains("copy-box-collapsed") !== collapsed) {
+      this.content.classList.toggle("copy-box-collapsed", collapsed);
+    }
+    this.expandButton.hidden = !overflowing;
+    const label = this.expanded ? "\u6298\u308A\u305F\u305F\u3080" : "\u3059\u3079\u3066\u8868\u793A\uFF08" + this.text.split("\n").length + " \u884C\uFF09";
+    if (this.expandButton.textContent !== label) {
+      this.expandButton.textContent = label;
+      this.expandButton.setAttribute("aria-expanded", String(this.expanded));
+    }
   }
   async copy() {
     try {
@@ -5257,6 +5292,7 @@ var CopyBoxSettingTab = class extends import_obsidian.PluginSettingTab {
     new import_obsidian.Setting(containerEl).setName("\u65B0\u3057\u3044\u30DC\u30C3\u30AF\u30B9\u306E\u30A4\u30F3\u30C7\u30F3\u30C8").setDesc("\u30B3\u30DE\u30F3\u30C9\u3067\u4F5C\u308B\u30DC\u30C3\u30AF\u30B9\u306E\u6BB5\u6570\u3067\u3059\u30020\u301C10\u6BB5\u3002\u4F5C\u6210\u5F8C\u306F Tab / Shift+Tab \u3067\u5909\u66F4\u3067\u304D\u307E\u3059\u3002").addSlider((slider) => slider.setLimits(0, 10, 1).setValue(this.plugin.settings.defaultIndent).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("defaultIndent", value)));
     new import_obsidian.Setting(containerEl).setName("\u30B3\u30D4\u30FC\u30A2\u30A4\u30B3\u30F3").addDropdown((dropdown) => dropdown.addOption("always", "\u5E38\u306B\u8868\u793A").addOption("hover", "\u30DE\u30A6\u30B9\u30DB\u30D0\u30FC\u6642\u306B\u8868\u793A").setValue(this.plugin.settings.iconOnHover ? "hover" : "always").onChange((value) => this.plugin.updateSetting("iconOnHover", value === "hover")));
     new import_obsidian.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5168\u4F53\u3092\u30AF\u30EA\u30C3\u30AF\u3057\u3066\u30B3\u30D4\u30FC").addToggle((toggle) => toggle.setValue(this.plugin.settings.clickToCopy).onChange((value) => this.plugin.updateSetting("clickToCopy", value)));
+    new import_obsidian.Setting(containerEl).setName("\u9577\u3044\u30DC\u30C3\u30AF\u30B9\u3092\u6298\u308A\u305F\u305F\u3080\u884C\u6570").setDesc("\u3053\u306E\u884C\u6570\u3092\u8D85\u3048\u308B\u30DC\u30C3\u30AF\u30B9\u306F\u5148\u982D\u3060\u3051\u3092\u8868\u793A\u3057\u3001\u300C\u3059\u3079\u3066\u8868\u793A\u300D\u3067\u5C55\u958B\u3057\u307E\u3059\u30020 \u3067\u6298\u308A\u305F\u305F\u307F\u307E\u305B\u3093\u3002").addSlider((slider) => slider.setLimits(0, 100, 1).setValue(this.plugin.settings.collapseLines).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("collapseLines", value)));
     new import_obsidian.Setting(containerEl).setName("\u30BF\u30A4\u30C8\u30EB\u3092\u8868\u793A").addToggle((toggle) => toggle.setValue(this.plugin.settings.showTitle).onChange((value) => this.plugin.updateSetting("showTitle", value)));
   }
   addColorSetting(key, name2, description = "\u8272\u898B\u672C\u3092\u30AF\u30EA\u30C3\u30AF\u3057\u3066\u8272\u3092\u9078\u3073\u307E\u3059\u3002") {
