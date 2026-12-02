@@ -4818,6 +4818,7 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     this.sourcePath = sourcePath;
     this.relativeLine = relativeLine;
     this.sourceLine = sourceLine;
+    this.expandButtons = [];
     this.expanded = false;
   }
   onload() {
@@ -4852,15 +4853,20 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
       this.registerDomEvent(more, "click", showMenu);
       this.registerDomEvent(this.box, "contextmenu", showMenu);
     }
+    const top = this.box.createEl("button", { cls: "copy-box-expand copy-box-expand-top", attr: { type: "button" } });
     this.content = this.box.createDiv({ cls: "copy-box-text" });
     this.content.textContent = this.text;
-    this.expandButton = this.box.createEl("button", { cls: "copy-box-expand", attr: { type: "button" } });
-    this.expandButton.hidden = true;
-    this.registerDomEvent(this.expandButton, "click", (event) => {
-      event.stopPropagation();
-      this.expanded = !this.expanded;
-      this.updateCollapse();
-    });
+    const bottom = this.box.createEl("button", { cls: "copy-box-expand", attr: { type: "button" } });
+    this.expandButtons = [top, bottom];
+    for (const button of this.expandButtons) {
+      button.hidden = true;
+      this.registerDomEvent(button, "click", (event) => {
+        event.stopPropagation();
+        this.expanded = !this.expanded;
+        this.updateCollapse();
+        if (!this.expanded) this.box.scrollIntoView({ block: "nearest" });
+      });
+    }
     const view = this.containerEl.ownerDocument.defaultView;
     if (view) {
       const observer = new view.ResizeObserver(() => this.updateCollapse());
@@ -4938,11 +4944,13 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     if (this.content.classList.contains("copy-box-collapsed") !== collapsed) {
       this.content.classList.toggle("copy-box-collapsed", collapsed);
     }
-    this.expandButton.hidden = !overflowing;
     const label = this.expanded ? "\u6298\u308A\u305F\u305F\u3080" : "\u3059\u3079\u3066\u8868\u793A\uFF08" + this.text.split("\n").length + " \u884C\uFF09";
-    if (this.expandButton.textContent !== label) {
-      this.expandButton.textContent = label;
-      this.expandButton.setAttribute("aria-expanded", String(this.expanded));
+    for (const button of this.expandButtons) {
+      button.hidden = !overflowing;
+      if (button.textContent !== label) {
+        button.textContent = label;
+        button.setAttribute("aria-expanded", String(this.expanded));
+      }
     }
   }
   async copy() {
