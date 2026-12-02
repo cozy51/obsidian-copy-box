@@ -533,13 +533,36 @@ function boxText(lines: string[], box: SourceBox): string {
   return lines.slice(box.opening + 1, box.closing).map(line => stripContainer(line, prefix)).join("\n");
 }
 
+function fenceFromLine(lines: string[], line: number): SourceBox | null {
+  const match = FENCE_START.exec(lines[line] ?? "");
+  if (!match) return null;
+  for (let index = line + 1; index < lines.length; index++) {
+    const closing = /^[ \t>]*(`{3,}|~{3,})[ \t]*$/.exec(lines[index]);
+    if (closing && closing[1][0] === match[2][0] && closing[1].length >= match[2].length) {
+      return { opening: line, closing: index, match };
+    }
+  }
+  return null;
+}
+
+// Reading view and the source can differ in indentation and blank lines around the text.
+function looseText(text: string): string {
+  return text.split("\n").map(line => line.trim()).join("\n").replace(/^\n+|\n+$/g, "");
+}
+
 // Find the box that reading view rendered, even if lines above it have changed since.
 function findSourceBox(lines: string[], expectedLine: number, text: string): SourceBox | null {
   const boxes = sourceBoxes(lines);
-  const expected = boxes.find(box => box.opening === expectedLine);
-  if (expected && boxText(lines, expected) === text) return expected;
-  const same = boxes.filter(box => boxText(lines, box) === text);
-  return same.length === 1 ? same[0] : null;
+  // Reading view found a box on this line, so trust it even if CommonMark parsers differ.
+  const expected = boxes.find(box => box.opening === expectedLine) ?? fenceFromLine(lines, expectedLine);
+  if (expected && looseText(boxText(lines, expected)) === looseText(text)) return expected;
+  for (const same of [(box: SourceBox) => boxText(lines, box) === text,
+    (box: SourceBox) => looseText(boxText(lines, box)) === looseText(text)]) {
+    const found = boxes.filter(same);
+    if (found.length === 1) return found[0];
+    if (found.length > 1) return null;
+  }
+  return null;
 }
 
 function fenceFor(text: string, char: string, minimum: number): string {
