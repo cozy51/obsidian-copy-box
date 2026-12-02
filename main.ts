@@ -1033,9 +1033,14 @@ export default class CopyBoxPlugin extends Plugin {
         }).open();
       }))
       .addItem(item => item.setTitle("下にボックスを追加").setIcon("plus").onClick(() => {
-        this.openAddModal(path, lines => {
+        this.openAddModal(path, (lines, added) => {
           const box = findSourceBox(lines, line, text);
-          return box ? box.closing : null;
+          if (!box) return false;
+          // Keep the new box in the same list item or quote, at the same level.
+          const indent = continuationPrefix(box.match[1]);
+          const level = indentLevel(box.match[3]);
+          lines.splice(box.closing + 1, 0, ...boxLines(added, indent, level, this.codeblockCustomizerEnabled()));
+          return true;
         });
       }))
       .addSeparator()
@@ -1052,14 +1057,10 @@ export default class CopyBoxPlugin extends Plugin {
       .showAtMouseEvent(event);
   }
 
-  private openAddModal(path: string, target: (lines: string[]) => number | null): void {
+  private openAddModal(path: string, insert: (lines: string[], text: string) => boolean): void {
     new CopyBoxTextModal(this.app, "Copy Box を追加", "", text => {
       if (!text.trim()) return;
-      void this.editSource(path, lines => {
-        const line = target(lines);
-        return line !== null &&
-          insertBoxAfter(lines, line, text, this.settings.defaultIndent, this.codeblockCustomizerEnabled());
-      });
+      void this.editSource(path, lines => insert(lines, text));
     }).open();
   }
 
@@ -1092,7 +1093,8 @@ export default class CopyBoxPlugin extends Plugin {
     event.preventDefault();
     new Menu()
       .addItem(menuItem => menuItem.setTitle("この下に Copy Box を追加").setIcon("plus").onClick(() => {
-        this.openAddModal(file.path, lines => lines[line] === expected ? line : null);
+        this.openAddModal(file.path, (lines, text) => lines[line] === expected &&
+          insertBoxAfter(lines, line, text, this.settings.defaultIndent, this.codeblockCustomizerEnabled()));
       }))
       .showAtMouseEvent(event);
   }

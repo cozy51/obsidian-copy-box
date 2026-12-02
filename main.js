@@ -5117,9 +5117,13 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
         });
       }).open();
     })).addItem((item) => item.setTitle("\u4E0B\u306B\u30DC\u30C3\u30AF\u30B9\u3092\u8FFD\u52A0").setIcon("plus").onClick(() => {
-      this.openAddModal(path, (lines) => {
+      this.openAddModal(path, (lines, added) => {
         const box = findSourceBox(lines, line, text);
-        return box ? box.closing : null;
+        if (!box) return false;
+        const indent = continuationPrefix(box.match[1]);
+        const level = indentLevel(box.match[3]);
+        lines.splice(box.closing + 1, 0, ...boxLines(added, indent, level, this.codeblockCustomizerEnabled()));
+        return true;
       });
     })).addSeparator().addItem((item) => item.setTitle("\u524A\u9664").setIcon("trash-2").setWarning(true).onClick(() => {
       new CopyBoxDeleteModal(this.app, text, () => {
@@ -5132,13 +5136,10 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       }).open();
     })).showAtMouseEvent(event);
   }
-  openAddModal(path, target) {
+  openAddModal(path, insert) {
     new CopyBoxTextModal(this.app, "Copy Box \u3092\u8FFD\u52A0", "", (text) => {
       if (!text.trim()) return;
-      void this.editSource(path, (lines) => {
-        const line = target(lines);
-        return line !== null && insertBoxAfter(lines, line, text, this.settings.defaultIndent, this.codeblockCustomizerEnabled());
-      });
+      void this.editSource(path, (lines) => insert(lines, text));
     }).open();
   }
   // Right-click on a list item or block in reading view to add a box below it.
@@ -5167,7 +5168,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     const expected = section.text.split(LINE_ENDING)[line];
     event.preventDefault();
     new import_obsidian.Menu().addItem((menuItem) => menuItem.setTitle("\u3053\u306E\u4E0B\u306B Copy Box \u3092\u8FFD\u52A0").setIcon("plus").onClick(() => {
-      this.openAddModal(file.path, (lines) => lines[line] === expected ? line : null);
+      this.openAddModal(file.path, (lines, text) => lines[line] === expected && insertBoxAfter(lines, line, text, this.settings.defaultIndent, this.codeblockCustomizerEnabled()));
     })).showAtMouseEvent(event);
   }
   async editSource(path, edit) {
