@@ -1,6 +1,7 @@
 .copy-box {
   --copy-box-control-size: 28px;
   --copy-box-control-gap: 4px;
+  --copy-box-control-spacing: 2px;
   /* An empty color setting falls back to the preset palette, then to the theme. */
   --copy-box-effective-background: var(--copy-box-background, var(--copy-box-palette-background, var(--background-secondary)));
   --copy-box-effective-color: var(--copy-box-color, var(--copy-box-palette-color, var(--text-normal)));
@@ -22,8 +23,9 @@
     max(0px, calc(100% - 136px))
   );
   padding: var(--copy-box-padding, 12px);
-  padding-inline-end: max(var(--copy-box-padding, 12px),
-      calc(var(--copy-box-control-size) + 2 * var(--copy-box-control-gap)));
+  /* Keep the title and the text clear of the controls at the top right. */
+  padding-inline-end: max(var(--copy-box-padding, 12px), calc(var(--copy-box-control-count, 1) *
+      (var(--copy-box-control-size) + var(--copy-box-control-spacing)) + 2 * var(--copy-box-control-gap)));
   border: 1px solid transparent;
   border-radius: var(--copy-box-radius, 8px);
   background-color: var(--copy-box-effective-background);
@@ -186,11 +188,17 @@
   cursor: pointer;
 }
 
-.copy-box > button.copy-box-button {
+.copy-box-controls {
   position: absolute;
   inset-block-start: var(--copy-box-control-gap);
   inset-inline-end: var(--copy-box-control-gap);
   z-index: 1;
+  display: flex;
+  gap: var(--copy-box-control-spacing);
+  transition: opacity 0.15s ease;
+}
+
+.copy-box-controls > button.copy-box-button {
   display: grid;
   place-items: center;
   inline-size: var(--copy-box-control-size);
@@ -205,22 +213,22 @@
   transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
 }
 
-.copy-box > button.copy-box-button:hover,
-.copy-box > button.copy-box-button:focus-visible {
+.copy-box-controls > button.copy-box-button:hover,
+.copy-box-controls > button.copy-box-button:focus-visible {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
 }
 
-.copy-box > button.copy-box-button:focus-visible {
+.copy-box-controls > button.copy-box-button:focus-visible {
   outline: 2px solid var(--interactive-accent);
   outline-offset: -2px;
 }
 
-.copy-box > button.copy-box-button.copy-box-copied {
+.copy-box-controls > button.copy-box-button.copy-box-copied {
   color: var(--color-green, #2e9e5b);
 }
 
-.copy-box > button.copy-box-button.copy-box-copied > svg {
+.copy-box-controls > button.copy-box-button.copy-box-copied > svg {
   animation: copy-box-copied 0.3s ease-out;
 }
 
@@ -236,22 +244,23 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .copy-box > button.copy-box-button {
+  .copy-box-controls > button.copy-box-button {
     transition: none;
   }
 
-  .copy-box > button.copy-box-button.copy-box-copied > svg {
+  .copy-box-controls > button.copy-box-button.copy-box-copied > svg {
     animation: none;
   }
 }
 
-.copy-box > button.copy-box-menu-button {
-  inset-inline-end: calc(2 * var(--copy-box-control-gap) + var(--copy-box-control-size));
+
+.copy-box-editor-label {
+  margin-block: 8px 4px;
+  color: var(--text-normal);
 }
 
-.copy-box.copy-box-has-menu {
-  padding-inline-end: max(var(--copy-box-padding, 12px),
-      calc(2 * var(--copy-box-control-size) + 3 * var(--copy-box-control-gap)));
+input.copy-box-title-input {
+  inline-size: min(100%, 24em);
 }
 
 textarea.copy-box-editor {
@@ -278,12 +287,14 @@ textarea.copy-box-editor {
   block-size: 16px;
 }
 
+/* Live Preview adds its own edit button; place it left of the box controls. */
 .cm-lang-copybox > .block-language-copybox > .copy-box {
-  padding-inline-end: max(var(--copy-box-padding, 12px), 64px);
+  padding-inline-end: max(var(--copy-box-padding, 12px), calc(var(--copy-box-control-count, 1) *
+      (var(--copy-box-control-size) + var(--copy-box-control-spacing)) + 2 * var(--copy-box-control-gap) + 32px));
 }
 
 .markdown-source-view.mod-cm6 .cm-embed-block.cm-lang-copybox > .embed-actions {
-  inset-inline-end: 36px;
+  inset-inline-end: calc(4 * (28px + 2px) + 8px);
 }
 
 /* Use the Box margin where a paragraph or list meets a rendered Copy Box. */
@@ -314,7 +325,7 @@ textarea.copy-box-editor {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .copy-box-hover-icon:not(:hover):not(:focus-within) > .copy-box-button {
+  .copy-box-hover-icon:not(:hover):not(:focus-within) > .copy-box-controls {
     opacity: 0;
   }
 }
