@@ -4300,6 +4300,7 @@ var DEFAULTS = {
   iconOnHover: false,
   clickToCopy: false,
   showTitle: false,
+  newTitleVisible: false,
   collapseLines: 20,
   gradient: true,
   gradientStart: "",
@@ -4370,6 +4371,7 @@ var DESIGN_KEYS = /* @__PURE__ */ new Set([
 ]);
 function migrateSettings(saved) {
   if (!saved || typeof saved !== "object") return { ...DEFAULTS };
+  if (!("newTitleVisible" in saved)) saved = { ...saved, newTitleVisible: saved.showTitle ?? false };
   if ("preset" in saved) return { ...DEFAULTS, ...saved };
   const customized = Boolean(saved.background || saved.color || saved.borderColor || saved.border || saved.radius !== void 0 && saved.radius !== 8);
   return {
@@ -4458,7 +4460,7 @@ function encodeLineEndings(text) {
   return { lines: text.split(LINE_ENDING), info };
 }
 function restoreLineEndings(text, info) {
-  const eol = info.trim().match(/(?:^|\s)eol=(crlf|cr|[012]+)(?=\s|$)/)?.[1];
+  const eol = fenceAttributes(info).trim().match(/(?:^|\s)eol=(crlf|cr|[012]+)(?=\s|$)/)?.[1];
   if (eol === "crlf") return text.replace(/\n/g, "\r\n");
   if (eol === "cr") return text.replace(/\n/g, "\r");
   if (!eol || eol.length !== (text.match(/\n/g)?.length ?? 0)) return text;
@@ -4467,10 +4469,35 @@ function restoreLineEndings(text, info) {
   return text.replace(/\n/g, () => endings[Number(eol[index++])]);
 }
 function indentLevel(info) {
-  return Math.min(MAX_INDENT, Number(INDENT_ATTRIBUTE.exec(info)?.[2] ?? 0));
+  return Math.min(MAX_INDENT, Number(INDENT_ATTRIBUTE.exec(fenceAttributes(info))?.[2] ?? 0));
+}
+var TITLE_ATTRIBUTE = /(^|[ \t]+)title="((?:[^"\\]|\\.)*)"/;
+var TITLE_DISPLAY = /(?:^|[ \t]+)(show|hide)-title(?=[ \t]|$)/g;
+var DEFAULT_TITLE = "Copy Box";
+function fenceAttributes(info) {
+  return info.replace(TITLE_ATTRIBUTE, "$1");
+}
+function boxTitle(info) {
+  const text = TITLE_ATTRIBUTE.exec(info)?.[2].replace(/\\(.)/g, "$1") ?? "";
+  const display = [...fenceAttributes(info).matchAll(TITLE_DISPLAY)].pop()?.[1];
+  return { text, visible: display === void 0 ? null : display === "show" };
+}
+function editFenceAttributes(info, edit) {
+  const title = TITLE_ATTRIBUTE.exec(info);
+  const edited = edit(title ? info.replace(TITLE_ATTRIBUTE, "") : info);
+  return title ? edited.replace(/[ \t]*$/, (trailing) => " " + title[0].trimStart() + trailing) : edited;
+}
+function titleOptions(title, visible) {
+  const text = title.replace(/[\r\n]+/g, " ").replace(/`/g, "'").trim();
+  const quoted = text ? ' title="' + text.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"' : "";
+  return quoted + (visible ? " show-title" : " hide-title");
+}
+function setFenceTitle(info, title, visible) {
+  const attributes = info.replace(TITLE_ATTRIBUTE, "").replace(TITLE_DISPLAY, "");
+  return attributes.replace(/[ \t]*$/, (trailing) => titleOptions(title, visible) + trailing);
 }
 function fenceOptions(markdown) {
-  if (!markdown.includes("indent=") && !markdown.includes("eol=")) return "";
+  if (!markdown.includes("indent=") && !markdown.includes("eol=") && !markdown.includes("title")) return "";
   return markdown.split(LINE_ENDING).flatMap((line) => {
     const opening = FENCE_START.exec(line);
     return opening ? [opening[3]] : [];
@@ -4554,7 +4581,7 @@ function excludeFromCodeblockCustomizer(editor) {
   for (let line = 0; line < editor.lineCount(); line++) {
     const text = editor.getLine(line);
     const opening = FENCE_START.exec(text);
-    if (!opening || EXCLUDE_FLAG.test(opening[3])) continue;
+    if (!opening || EXCLUDE_FLAG.test(fenceAttributes(opening[3]))) continue;
     const box = copyBoxFenceAt(editor, { line, ch: opening[1].length + 1 });
     if (!box || box.opening.line !== line) continue;
     const from = text.length - opening[3].length;
@@ -4566,12 +4593,7 @@ function changeIndent(editor, box, step) {
   const level = indentLevel(box.info);
   const next = Math.max(0, Math.min(MAX_INDENT, level + step));
   if (next === level) return;
-  let info;
-  if (INDENT_ATTRIBUTE.test(box.info)) {
-    info = box.info.replace(INDENT_ATTRIBUTE, "$1indent=" + next);
-  } else {
-    info = appendFenceOption(box.info, "indent=" + next);
-  }
+  const info = editFenceAttributes(box.info, (attributes) => INDENT_ATTRIBUTE.test(attributes) ? attributes.replace(INDENT_ATTRIBUTE, "$1indent=" + next) : appendFenceOption(attributes, "indent=" + next));
   const line = box.opening.line;
   const end = editor.getLine(line).length;
   const selection = editor.somethingSelected() ? { from: editor.getCursor("anchor"), to: editor.getCursor("head") } : void 0;
@@ -4700,7 +4722,7 @@ function listContinuationIndent(editor, line, indent) {
   }
   return width < 4 ? indent : "";
 }
-function insertCopyBox(editor, text, level, exclude) {
+function insertCopyBox(editor, text, level, exclude, titleVisible) {
   const from = editor.getCursor("from");
   const to = editor.getCursor("to");
   const original = editor.getLine(from.line);
@@ -4735,7 +4757,7 @@ function insertCopyBox(editor, text, level, exclude) {
   const fence = "`".repeat(fenceWidth);
   const { lines, info } = encodeLineEndings(text);
   const body = lines.map((line) => indent + line).join("\n");
-  const options = " indent=" + level + info + (exclude ? " exclude" : "");
+  const options = " indent=" + level + info + (exclude ? " exclude" : "") + titleOptions("", titleVisible);
   const replacement = openingPrefix + fence + "copybox" + options + "\n" + body + "\n" + indent + fence + closingSuffix;
   editor.replaceRange(replacement, replaceFrom, replaceTo);
   const firstContentLine = from.line + (openingPrefix.startsWith("\n") ? 2 : 1);
@@ -4821,11 +4843,11 @@ function fenceFor(text, char, minimum) {
   for (const run of text.match(char === "`" ? /`+/g : /~+/g) ?? []) width = Math.max(width, run.length + 1);
   return char.repeat(width);
 }
-function replaceBoxText(lines, box, text) {
-  const [, openingPrefix, oldFence, info] = box.match;
+function replaceBoxText(lines, box, text, info = box.match[3]) {
+  const [, openingPrefix, oldFence] = box.match;
   const prefix = continuationPrefix(openingPrefix);
   const fence = fenceFor(text, oldFence[0], oldFence.length);
-  const options = info.replace(/[ \t]+eol=\S*/g, "");
+  const options = editFenceAttributes(info, (attributes) => attributes.replace(/[ \t]+eol=\S*/g, ""));
   const closing = lines[box.closing].replace(/(`{3,}|~{3,})/, fence);
   const body = text.split("\n").map((line) => prefix + line);
   lines.splice(
@@ -4848,9 +4870,14 @@ function deleteBox(lines, box) {
     lines.splice(box.opening, count);
   }
 }
-function boxLines(text, indent, level, exclude) {
+function setOpeningInfo(lines, box, info) {
+  const [, openingPrefix, fence] = box.match;
+  lines[box.opening] = openingPrefix + fence + "copybox" + info;
+}
+function boxLines(draft, indent, level, exclude) {
+  const { text } = draft;
   const fence = fenceFor(text, "`", 3);
-  const options = " indent=" + level + (exclude ? " exclude" : "");
+  const options = " indent=" + level + (exclude ? " exclude" : "") + titleOptions(draft.title, draft.titleVisible);
   return [indent + fence + "copybox" + options, ...text.split("\n").map((line) => indent + line), indent + fence];
 }
 function insertBoxAfter(lines, line, text, level, exclude) {
@@ -4869,18 +4896,40 @@ function insertBoxAfter(lines, line, text, level, exclude) {
   lines.splice(line + 1, 0, ...needsBlank ? ["", ...box] : box);
   return true;
 }
+function replaceChangedText(editor, before, after) {
+  if (before === after) return;
+  let start = 0;
+  while (start < before.length && start < after.length && before[start] === after[start]) start++;
+  let end = 0;
+  while (end < before.length - start && end < after.length - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+  editor.replaceRange(
+    after.slice(start, after.length - end),
+    editor.offsetToPos(start),
+    editor.offsetToPos(before.length - end)
+  );
+}
 var CopyBoxTextModal = class extends import_obsidian.Modal {
   constructor(app, heading2, initial, onSubmit) {
     super(app);
     this.heading = heading2;
-    this.initial = initial;
     this.onSubmit = onSubmit;
+    this.draft = { ...initial };
   }
   onOpen() {
     this.setTitle(this.heading);
+    new import_obsidian.Setting(this.contentEl).setName("\u30BF\u30A4\u30C8\u30EB\u3092\u8868\u793A").setDesc("\u975E\u8868\u793A\u306B\u3057\u3066\u3082\u3001\u5165\u529B\u3057\u305F\u30BF\u30A4\u30C8\u30EB\u306F\u6B8B\u308A\u307E\u3059\u3002").addToggle((toggle) => toggle.setValue(this.draft.titleVisible).onChange((value) => {
+      this.draft.titleVisible = value;
+    }));
+    new import_obsidian.Setting(this.contentEl).setName("\u30BF\u30A4\u30C8\u30EB").addText((input) => {
+      input.setPlaceholder(DEFAULT_TITLE).setValue(this.draft.title).onChange((value) => {
+        this.draft.title = value;
+      });
+      input.inputEl.addClass("copy-box-title-input");
+    });
+    this.contentEl.createDiv({ cls: "copy-box-editor-label", text: "\u672C\u6587" });
     this.textarea = this.contentEl.createEl("textarea", { cls: "copy-box-editor" });
-    this.textarea.value = this.initial;
-    this.textarea.rows = Math.min(12, Math.max(3, this.initial.split("\n").length + 1));
+    this.textarea.value = this.draft.text;
+    this.textarea.rows = Math.min(12, Math.max(3, this.draft.text.split("\n").length + 1));
     this.textarea.spellcheck = false;
     this.scope.register(["Mod"], "Enter", () => {
       this.submit();
@@ -4891,7 +4940,7 @@ var CopyBoxTextModal = class extends import_obsidian.Modal {
   }
   submit() {
     this.close();
-    this.onSubmit(this.textarea.value);
+    this.onSubmit({ ...this.draft, text: this.textarea.value });
   }
   onClose() {
     this.contentEl.empty();
@@ -4917,7 +4966,7 @@ var CopyBoxDeleteModal = class extends import_obsidian.Modal {
   }
 };
 var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
-  constructor(containerEl, plugin, text, info, sourcePath, relativeLine, sourceLine) {
+  constructor(containerEl, plugin, text, info, sourcePath, relativeLine, sourceLine, live = false) {
     super(containerEl);
     this.plugin = plugin;
     this.text = text;
@@ -4925,6 +4974,7 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     this.sourcePath = sourcePath;
     this.relativeLine = relativeLine;
     this.sourceLine = sourceLine;
+    this.live = live;
     this.expandButtons = [];
     this.expanded = false;
     this.copiedTimer = 0;
@@ -4932,35 +4982,40 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
   onload() {
     this.box = this.containerEl.createDiv({ cls: "copy-box" });
     this.box.style.setProperty("--copy-box-indent-level", String(indentLevel(this.info)));
-    this.title = this.box.createDiv({ cls: "copy-box-title", text: "Copy Box" });
-    this.button = this.box.createEl("button", {
-      cls: "copy-box-button",
-      attr: { type: "button", "aria-label": "\u30C6\u30AD\u30B9\u30C8\u3092\u30B3\u30D4\u30FC" }
-    });
-    (0, import_obsidian.setIcon)(this.button, "copy");
-    (0, import_obsidian.setTooltip)(this.button, "\u30C6\u30AD\u30B9\u30C8\u3092\u30B3\u30D4\u30FC");
-    if (this.sourceLine) {
-      const sourceLine = this.sourceLine;
-      const more = this.box.createEl("button", {
-        cls: "copy-box-button copy-box-menu-button",
-        attr: { type: "button", "aria-label": "\u30DC\u30C3\u30AF\u30B9\u306E\u64CD\u4F5C" }
+    this.title = this.box.createDiv({ cls: "copy-box-title" });
+    const controls = this.box.createDiv({ cls: "copy-box-controls" });
+    const editable = this.live || this.sourceLine !== void 0;
+    const control = (cls, icon, label) => {
+      const button = controls.createEl("button", { cls: "copy-box-button " + cls, attr: { type: "button" } });
+      (0, import_obsidian.setIcon)(button, icon);
+      button.setAttribute("aria-label", label);
+      (0, import_obsidian.setTooltip)(button, label);
+      return button;
+    };
+    if (editable) {
+      this.titleButton = control("copy-box-title-button", "eye", "");
+      this.registerDomEvent(this.titleButton, "click", (event) => {
+        event.stopPropagation();
+        void this.plugin.toggleTitle(this, !this.titleVisible());
       });
-      this.box.addClass("copy-box-has-menu");
-      (0, import_obsidian.setIcon)(more, "more-horizontal");
-      (0, import_obsidian.setTooltip)(more, "\u30DC\u30C3\u30AF\u30B9\u306E\u64CD\u4F5C");
+      const edit = control("copy-box-edit-button", "pencil", "\u30BF\u30A4\u30C8\u30EB\u3068\u672C\u6587\u3092\u7DE8\u96C6");
+      this.registerDomEvent(edit, "click", (event) => {
+        event.stopPropagation();
+        this.plugin.openEditModal(this);
+      });
+    }
+    this.button = control("copy-box-copy-button", "copy", "\u30C6\u30AD\u30B9\u30C8\u3092\u30B3\u30D4\u30FC");
+    if (editable) {
+      const more = control("copy-box-menu-button", "more-horizontal", "\u30DC\u30C3\u30AF\u30B9\u306E\u64CD\u4F5C");
       const showMenu = (event) => {
         event.preventDefault();
         event.stopPropagation();
-        const line = sourceLine();
-        if (line === null) {
-          new import_obsidian.Notice("\u30DC\u30C3\u30AF\u30B9\u306E\u4F4D\u7F6E\u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u7DE8\u96C6\u30D3\u30E5\u30FC\u3067\u64CD\u4F5C\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
-          return;
-        }
-        this.plugin.showBoxMenu(event, this.sourcePath, line, this.text);
+        this.plugin.showBoxMenu(event, this);
       };
       this.registerDomEvent(more, "click", showMenu);
       this.registerDomEvent(this.box, "contextmenu", showMenu);
     }
+    this.box.style.setProperty("--copy-box-control-count", String(controls.childElementCount));
     const top = this.box.createEl("button", { cls: "copy-box-expand copy-box-expand-top", attr: { type: "button" } });
     this.content = this.box.createDiv({ cls: "copy-box-text" });
     this.content.textContent = this.text;
@@ -5022,14 +5077,34 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     this.plugin.rendered.delete(this);
     this.box?.remove();
   }
+  get fenceInfo() {
+    return this.info;
+  }
   updateFenceOptions(info) {
     if (info === this.info) return;
     this.info = info;
     this.box.style.setProperty("--copy-box-indent-level", String(indentLevel(info)));
+    this.updateTitle();
+  }
+  // A box without its own title setting follows the "show title" setting, as before.
+  titleVisible() {
+    return boxTitle(this.info).visible ?? this.plugin.settings.showTitle;
+  }
+  updateTitle() {
+    const visible = this.titleVisible();
+    this.title.textContent = boxTitle(this.info).text || DEFAULT_TITLE;
+    this.title.hidden = !visible;
+    if (this.titleButton) {
+      const label = visible ? "\u30BF\u30A4\u30C8\u30EB\u3092\u975E\u8868\u793A\u306B\u3059\u308B" : "\u30BF\u30A4\u30C8\u30EB\u3092\u8868\u793A\u3059\u308B";
+      (0, import_obsidian.setIcon)(this.titleButton, visible ? "eye" : "eye-off");
+      this.titleButton.setAttribute("aria-label", label);
+      this.titleButton.setAttribute("aria-pressed", String(visible));
+      (0, import_obsidian.setTooltip)(this.titleButton, label);
+    }
   }
   applySettings() {
     applyBoxStyle(this.box, this.plugin.settings);
-    this.title.hidden = !this.plugin.settings.showTitle;
+    this.updateTitle();
     this.updateCollapse();
   }
   updateCollapse() {
@@ -5131,7 +5206,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
           }
         }
       }
-      this.render(context, container, source, opening?.[3] ?? "");
+      this.render(context, container, source, opening?.[3] ?? "", 0, void 0, true);
     });
     this.addCommand({
       id: "insert",
@@ -5242,7 +5317,13 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     return plugins?.enabledPlugins?.has(CODEBLOCK_CUSTOMIZER) ?? false;
   }
   insertBox(editor, text) {
-    insertCopyBox(editor, text, this.settings.defaultIndent, this.codeblockCustomizerEnabled());
+    insertCopyBox(
+      editor,
+      text,
+      this.settings.defaultIndent,
+      this.codeblockCustomizerEnabled(),
+      this.settings.newTitleVisible
+    );
   }
   indentUnit() {
     const vault = this.app.vault;
@@ -5278,44 +5359,90 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       }
     });
   }
-  render(context, container, source, info, relativeLine = 0, sourceLine) {
-    context.addChild(new CopyBoxRender(container, this, source, info, context.sourcePath, relativeLine, sourceLine));
+  render(context, container, source, info, relativeLine = 0, sourceLine, live = false) {
+    context.addChild(new CopyBoxRender(container, this, source, info, context.sourcePath, relativeLine, sourceLine, live));
   }
-  showBoxMenu(event, path, line, text) {
-    new import_obsidian.Menu().addItem((item) => item.setTitle("\u7DE8\u96C6").setIcon("pencil").onClick(() => {
-      new CopyBoxTextModal(this.app, "Copy Box \u3092\u7DE8\u96C6", text, (next) => {
-        void this.editSource(path, (lines) => {
-          const box = findSourceBox(lines, line, text);
-          if (!box) return false;
-          replaceBoxText(lines, box, next);
-          return true;
-        });
-      }).open();
-    })).addItem((item) => item.setTitle("\u4E0B\u306B\u30DC\u30C3\u30AF\u30B9\u3092\u8FFD\u52A0").setIcon("plus").onClick(() => {
-      this.openAddModal(path, (lines, added) => {
-        const box = findSourceBox(lines, line, text);
-        if (!box) return false;
+  showBoxMenu(event, render) {
+    new import_obsidian.Menu().addItem((item) => item.setTitle("\u7DE8\u96C6").setIcon("pencil").onClick(() => this.openEditModal(render))).addItem((item) => item.setTitle("\u4E0B\u306B\u30DC\u30C3\u30AF\u30B9\u3092\u8FFD\u52A0").setIcon("plus").onClick(() => {
+      this.openAddModal((draft) => void this.editBox(render, (lines, box) => {
         const indent = continuationPrefix(box.match[1]);
         const level = indentLevel(box.match[3]);
-        lines.splice(box.closing + 1, 0, ...boxLines(added, indent, level, this.codeblockCustomizerEnabled()));
-        return true;
-      });
+        lines.splice(box.closing + 1, 0, ...boxLines(draft, indent, level, this.codeblockCustomizerEnabled()));
+      }));
     })).addSeparator().addItem((item) => item.setTitle("\u524A\u9664").setIcon("trash-2").setWarning(true).onClick(() => {
-      new CopyBoxDeleteModal(this.app, text, () => {
-        void this.editSource(path, (lines) => {
-          const box = findSourceBox(lines, line, text);
-          if (!box) return false;
-          deleteBox(lines, box);
-          return true;
-        });
+      new CopyBoxDeleteModal(this.app, render.text, () => {
+        void this.editBox(render, (lines, box) => deleteBox(lines, box));
       }).open();
     })).showAtMouseEvent(event);
   }
-  openAddModal(path, insert) {
-    new CopyBoxTextModal(this.app, "Copy Box \u3092\u8FFD\u52A0", "", (text) => {
-      if (!text.trim()) return;
-      void this.editSource(path, (lines) => insert(lines, text));
+  openEditModal(render) {
+    const title = boxTitle(render.fenceInfo);
+    const initial = { text: render.text, title: title.text, titleVisible: render.titleVisible() };
+    new CopyBoxTextModal(this.app, "Copy Box \u3092\u7DE8\u96C6", initial, (draft) => {
+      void this.editBox(render, (lines, box) => {
+        const titleChanged = draft.title !== initial.title || draft.titleVisible !== initial.titleVisible;
+        const info = titleChanged ? setFenceTitle(box.match[3], draft.title, draft.titleVisible) : box.match[3];
+        replaceBoxText(lines, box, draft.text, info);
+      });
+      if (draft.titleVisible !== initial.titleVisible) this.rememberTitleVisible(draft.titleVisible);
     }).open();
+  }
+  async toggleTitle(render, visible) {
+    const changed = await this.editBox(render, (lines, box) => {
+      setOpeningInfo(lines, box, setFenceTitle(box.match[3], boxTitle(box.match[3]).text, visible));
+    });
+    if (!changed) return;
+    render.updateFenceOptions(setFenceTitle(render.fenceInfo, boxTitle(render.fenceInfo).text, visible));
+    this.rememberTitleVisible(visible);
+  }
+  rememberTitleVisible(visible) {
+    if (this.settings.newTitleVisible !== visible) this.updateSetting("newTitleVisible", visible);
+  }
+  openAddModal(onSubmit) {
+    const initial = { text: "", title: "", titleVisible: this.settings.newTitleVisible };
+    new CopyBoxTextModal(this.app, "Copy Box \u3092\u8FFD\u52A0", initial, (draft) => {
+      if (!draft.text.trim()) return;
+      this.rememberTitleVisible(draft.titleVisible);
+      onSubmit(draft);
+    }).open();
+  }
+  // Change the source of a rendered box: in the editor for Live Preview, in the file for reading view.
+  async editBox(render, edit) {
+    const apply = (lines, line) => {
+      const box = line === null ? null : findSourceBox(lines, line, render.text);
+      if (!box) return false;
+      edit(lines, box);
+      return true;
+    };
+    if (render.containerEl.closest(".markdown-embed")) {
+      new import_obsidian.Notice("\u57CB\u3081\u8FBC\u307F\u8868\u793A\u306E\u30DC\u30C3\u30AF\u30B9\u306F\u7DE8\u96C6\u3067\u304D\u307E\u305B\u3093\u3002\u5143\u306E\u30CE\u30FC\u30C8\u3067\u64CD\u4F5C\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+      return false;
+    }
+    if (render.live) {
+      const editorEl = render.containerEl.closest(".cm-editor");
+      const widget = render.containerEl.closest(".cm-embed-block");
+      const view = editorEl && import_view.EditorView.findFromDOM(editorEl);
+      const editor = view?.state.field(import_obsidian.editorInfoField, false)?.editor;
+      if (!view || !widget || !editor) {
+        new import_obsidian.Notice("\u30DC\u30C3\u30AF\u30B9\u306E\u4F4D\u7F6E\u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u7DE8\u96C6\u30D3\u30E5\u30FC\u3067\u64CD\u4F5C\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+        return false;
+      }
+      const line = view.state.doc.lineAt(view.posAtDOM(widget)).number - 1 + render.relativeLine;
+      const before = editor.getValue();
+      const lines = before.split("\n");
+      if (!apply(lines, line)) {
+        new import_obsidian.Notice("\u30DC\u30C3\u30AF\u30B9\u306E\u4F4D\u7F6E\u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u30CE\u30FC\u30C8\u304C\u5909\u66F4\u3055\u308C\u305F\u53EF\u80FD\u6027\u304C\u3042\u308A\u307E\u3059\u3002");
+        return false;
+      }
+      replaceChangedText(editor, before, lines.join("\n"));
+      return true;
+    }
+    const sourceLine = render.sourceLine?.() ?? null;
+    if (sourceLine === null) {
+      new import_obsidian.Notice("\u30DC\u30C3\u30AF\u30B9\u306E\u4F4D\u7F6E\u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u7DE8\u96C6\u30D3\u30E5\u30FC\u3067\u64CD\u4F5C\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+      return false;
+    }
+    return this.editSource(render.sourcePath, (lines) => apply(lines, sourceLine));
   }
   // Right-click on a list item or block in reading view to add a box below it.
   readingViewMenu(event) {
@@ -5343,7 +5470,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     const expected = section.text.split(LINE_ENDING)[line];
     event.preventDefault();
     new import_obsidian.Menu().addItem((menuItem) => menuItem.setTitle("\u3053\u306E\u4E0B\u306B Copy Box \u3092\u8FFD\u52A0").setIcon("plus").onClick(() => {
-      this.openAddModal(file.path, (lines, text) => lines[line] === expected && insertBoxAfter(lines, line, text, this.settings.defaultIndent, this.codeblockCustomizerEnabled()));
+      this.openAddModal((draft) => void this.editSource(file.path, (lines) => lines[line] === expected && insertBoxAfter(lines, line, draft, this.settings.defaultIndent, this.codeblockCustomizerEnabled())));
     })).showAtMouseEvent(event);
   }
   async editSource(path, edit) {
@@ -5358,9 +5485,10 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       });
     } catch {
       new import_obsidian.Notice("\u30CE\u30FC\u30C8\u3092\u66F4\u65B0\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002");
-      return;
+      return false;
     }
     if (!applied) new import_obsidian.Notice("\u30DC\u30C3\u30AF\u30B9\u306E\u4F4D\u7F6E\u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u30CE\u30FC\u30C8\u304C\u5909\u66F4\u3055\u308C\u305F\u53EF\u80FD\u6027\u304C\u3042\u308A\u307E\u3059\u3002");
+    return applied;
   }
   syncLiveOptions(view) {
     const path = view.state.field(import_obsidian.editorInfoField, false)?.file?.path;

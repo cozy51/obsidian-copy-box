@@ -46,6 +46,8 @@ interface CopyBoxSettings {
   iconOnHover: boolean;
   clickToCopy: boolean;
   showTitle: boolean;
+  // The title display of the box used last, for new boxes.
+  newTitleVisible: boolean;
   collapseLines: number;
   gradient: boolean;
   gradientStart: string;
@@ -75,6 +77,7 @@ const DEFAULTS: CopyBoxSettings = {
   iconOnHover: false,
   clickToCopy: false,
   showTitle: false,
+  newTitleVisible: false,
   collapseLines: 20,
   gradient: true,
   gradientStart: "",
@@ -132,6 +135,8 @@ const DESIGN_KEYS = new Set<keyof CopyBoxSettings>([
 // Settings saved before design presets existed keep their look.
 function migrateSettings(saved: Partial<CopyBoxSettings> | null): CopyBoxSettings {
   if (!saved || typeof saved !== "object") return { ...DEFAULTS };
+  // New boxes start with the title display that the setting gave before.
+  if (!("newTitleVisible" in saved)) saved = { ...saved, newTitleVisible: saved.showTitle ?? false };
   if ("preset" in saved) return { ...DEFAULTS, ...saved };
   const customized = Boolean(saved.background || saved.color || saved.borderColor || saved.border ||
     (saved.radius !== undefined && saved.radius !== 8));
@@ -243,7 +248,7 @@ function encodeLineEndings(text: string): { lines: string[]; info: string } {
 }
 
 function restoreLineEndings(text: string, info: string): string {
-  const eol = info.trim().match(/(?:^|\s)eol=(crlf|cr|[012]+)(?=\s|$)/)?.[1];
+  const eol = fenceAttributes(info).trim().match(/(?:^|\s)eol=(crlf|cr|[012]+)(?=\s|$)/)?.[1];
   if (eol === "crlf") return text.replace(/\n/g, "\r\n");
   if (eol === "cr") return text.replace(/\n/g, "\r");
   if (!eol || eol.length !== (text.match(/\n/g)?.length ?? 0)) return text;
@@ -253,11 +258,59 @@ function restoreLineEndings(text: string, info: string): string {
 }
 
 function indentLevel(info: string): number {
-  return Math.min(MAX_INDENT, Number(INDENT_ATTRIBUTE.exec(info)?.[2] ?? 0));
+  return Math.min(MAX_INDENT, Number(INDENT_ATTRIBUTE.exec(fenceAttributes(info))?.[2] ?? 0));
+}
+
+// ---- Box titles in the opening fence: title="..." and show-title / hide-title ----
+
+const TITLE_ATTRIBUTE = /(^|[ \t]+)title="((?:[^"\\]|\\.)*)"/;
+const TITLE_DISPLAY = /(?:^|[ \t]+)(show|hide)-title(?=[ \t]|$)/g;
+const DEFAULT_TITLE = "Copy Box";
+
+interface BoxTitle {
+  text: string;
+  // null for boxes made before titles could be shown per box: they follow the setting.
+  visible: boolean | null;
+}
+
+interface BoxDraft {
+  text: string;
+  title: string;
+  titleVisible: boolean;
+}
+
+// The other options, without the title text that could contain words like indent=.
+function fenceAttributes(info: string): string {
+  return info.replace(TITLE_ATTRIBUTE, "$1");
+}
+
+function boxTitle(info: string): BoxTitle {
+  const text = TITLE_ATTRIBUTE.exec(info)?.[2].replace(/\\(.)/g, "$1") ?? "";
+  const display = [...fenceAttributes(info).matchAll(TITLE_DISPLAY)].pop()?.[1];
+  return { text, visible: display === undefined ? null : display === "show" };
+}
+
+// Change the options other than the title, and keep the title as it is.
+function editFenceAttributes(info: string, edit: (attributes: string) => string): string {
+  const title = TITLE_ATTRIBUTE.exec(info);
+  const edited = edit(title ? info.replace(TITLE_ATTRIBUTE, "") : info);
+  return title ? edited.replace(/[ \t]*$/, trailing => " " + title[0].trimStart() + trailing) : edited;
+}
+
+function titleOptions(title: string, visible: boolean): string {
+  // A backtick fence cannot have a backtick in its opening line.
+  const text = title.replace(/[\r\n]+/g, " ").replace(/`/g, "'").trim();
+  const quoted = text ? ' title="' + text.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"' : "";
+  return quoted + (visible ? " show-title" : " hide-title");
+}
+
+function setFenceTitle(info: string, title: string, visible: boolean): string {
+  const attributes = info.replace(TITLE_ATTRIBUTE, "").replace(TITLE_DISPLAY, "");
+  return attributes.replace(/[ \t]*$/, trailing => titleOptions(title, visible) + trailing);
 }
 
 function fenceOptions(markdown: string): string {
-  if (!markdown.includes("indent=") && !markdown.includes("eol=")) return "";
+  if (!markdown.includes("indent=") && !markdown.includes("eol=") && !markdown.includes("title")) return "";
   return markdown.split(LINE_ENDING).flatMap(line => {
     const opening = FENCE_START.exec(line);
     return opening ? [opening[3]] : [];
@@ -360,7 +413,7 @@ function excludeFromCodeblockCustomizer(editor: Editor): void {
   for (let line = 0; line < editor.lineCount(); line++) {
     const text = editor.getLine(line);
     const opening = FENCE_START.exec(text);
-    if (!opening || EXCLUDE_FLAG.test(opening[3])) continue;
+    if (!opening || EXCLUDE_FLAG.test(fenceAttributes(opening[3]))) continue;
     const box = copyBoxFenceAt(editor, { line, ch: opening[1].length + 1 });
     if (!box || box.opening.line !== line) continue;
     const from = text.length - opening[3].length;
@@ -374,12 +427,9 @@ function changeIndent(editor: Editor, box: CopyBoxFence, step: number): void {
   const next = Math.max(0, Math.min(MAX_INDENT, level + step));
   if (next === level) return;
 
-  let info: string;
-  if (INDENT_ATTRIBUTE.test(box.info)) {
-    info = box.info.replace(INDENT_ATTRIBUTE, "$1indent=" + next);
-  } else {
-    info = appendFenceOption(box.info, "indent=" + next);
-  }
+  const info = editFenceAttributes(box.info, attributes => INDENT_ATTRIBUTE.test(attributes)
+    ? attributes.replace(INDENT_ATTRIBUTE, "$1indent=" + next)
+    : appendFenceOption(attributes, "indent=" + next));
   const line = box.opening.line;
   const end = editor.getLine(line).length;
   const selection = editor.somethingSelected()
@@ -537,7 +587,7 @@ function listContinuationIndent(editor: Editor, line: number, indent: string): s
   return width < 4 ? indent : "";
 }
 
-function insertCopyBox(editor: Editor, text: string, level: number, exclude: boolean): void {
+function insertCopyBox(editor: Editor, text: string, level: number, exclude: boolean, titleVisible: boolean): void {
   const from = editor.getCursor("from");
   const to = editor.getCursor("to");
   const original = editor.getLine(from.line);
@@ -580,7 +630,7 @@ function insertCopyBox(editor: Editor, text: string, level: number, exclude: boo
   const fence = "`".repeat(fenceWidth);
   const { lines, info } = encodeLineEndings(text);
   const body = lines.map(line => indent + line).join("\n");
-  const options = " indent=" + level + info + (exclude ? " exclude" : "");
+  const options = " indent=" + level + info + (exclude ? " exclude" : "") + titleOptions("", titleVisible);
   const replacement = openingPrefix + fence + "copybox" + options + "\n" + body +
     "\n" + indent + fence + closingSuffix;
 
@@ -688,12 +738,12 @@ function fenceFor(text: string, char: string, minimum: number): string {
   return char.repeat(width);
 }
 
-function replaceBoxText(lines: string[], box: SourceBox, text: string): void {
-  const [, openingPrefix, oldFence, info] = box.match;
+function replaceBoxText(lines: string[], box: SourceBox, text: string, info = box.match[3]): void {
+  const [, openingPrefix, oldFence] = box.match;
   const prefix = continuationPrefix(openingPrefix);
   const fence = fenceFor(text, oldFence[0], oldFence.length);
   // A textarea always uses LF, so the stored line endings no longer apply.
-  const options = info.replace(/[ \t]+eol=\S*/g, "");
+  const options = editFenceAttributes(info, attributes => attributes.replace(/[ \t]+eol=\S*/g, ""));
   const closing = lines[box.closing].replace(/(`{3,}|~{3,})/, fence);
   const body = text.split("\n").map(line => prefix + line);
   lines.splice(box.opening, box.closing - box.opening + 1,
@@ -715,14 +765,20 @@ function deleteBox(lines: string[], box: SourceBox): void {
   }
 }
 
-function boxLines(text: string, indent: string, level: number, exclude: boolean): string[] {
+function setOpeningInfo(lines: string[], box: SourceBox, info: string): void {
+  const [, openingPrefix, fence] = box.match;
+  lines[box.opening] = openingPrefix + fence + "copybox" + info;
+}
+
+function boxLines(draft: BoxDraft, indent: string, level: number, exclude: boolean): string[] {
+  const { text } = draft;
   const fence = fenceFor(text, "`", 3);
-  const options = " indent=" + level + (exclude ? " exclude" : "");
+  const options = " indent=" + level + (exclude ? " exclude" : "") + titleOptions(draft.title, draft.titleVisible);
   return [indent + fence + "copybox" + options, ...text.split("\n").map(line => indent + line), indent + fence];
 }
 
 // Insert a box below a list item line, inside that item, or below another block.
-function insertBoxAfter(lines: string[], line: number, text: string, level: number, exclude: boolean): boolean {
+function insertBoxAfter(lines: string[], line: number, text: BoxDraft, level: number, exclude: boolean): boolean {
   if (line < 0 || line >= lines.length) return false;
   const item = LIST_START.exec(lines[line]);
   if (item) {
@@ -742,19 +798,44 @@ function insertBoxAfter(lines: string[], line: number, text: string, level: numb
   return true;
 }
 
+// Replace only the changed part, so the editor keeps its undo history and scroll position.
+function replaceChangedText(editor: Editor, before: string, after: string): void {
+  if (before === after) return;
+  let start = 0;
+  while (start < before.length && start < after.length && before[start] === after[start]) start++;
+  let end = 0;
+  while (end < before.length - start && end < after.length - start &&
+    before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+  editor.replaceRange(after.slice(start, after.length - end),
+    editor.offsetToPos(start), editor.offsetToPos(before.length - end));
+}
+
+// Edits the title and the text of a box in one dialog.
 class CopyBoxTextModal extends Modal {
   private textarea!: HTMLTextAreaElement;
+  private draft: BoxDraft;
 
-  constructor(app: App, private readonly heading: string, private readonly initial: string,
-    private readonly onSubmit: (text: string) => void) {
+  constructor(app: App, private readonly heading: string, initial: BoxDraft,
+    private readonly onSubmit: (draft: BoxDraft) => void) {
     super(app);
+    this.draft = { ...initial };
   }
 
   onOpen(): void {
     this.setTitle(this.heading);
+    new Setting(this.contentEl).setName("タイトルを表示")
+      .setDesc("非表示にしても、入力したタイトルは残ります。")
+      .addToggle(toggle => toggle.setValue(this.draft.titleVisible)
+        .onChange(value => { this.draft.titleVisible = value; }));
+    new Setting(this.contentEl).setName("タイトル").addText(input => {
+      input.setPlaceholder(DEFAULT_TITLE).setValue(this.draft.title)
+        .onChange(value => { this.draft.title = value; });
+      input.inputEl.addClass("copy-box-title-input");
+    });
+    this.contentEl.createDiv({ cls: "copy-box-editor-label", text: "本文" });
     this.textarea = this.contentEl.createEl("textarea", { cls: "copy-box-editor" });
-    this.textarea.value = this.initial;
-    this.textarea.rows = Math.min(12, Math.max(3, this.initial.split("\n").length + 1));
+    this.textarea.value = this.draft.text;
+    this.textarea.rows = Math.min(12, Math.max(3, this.draft.text.split("\n").length + 1));
     this.textarea.spellcheck = false;
     this.scope.register(["Mod"], "Enter", () => {
       this.submit();
@@ -769,7 +850,7 @@ class CopyBoxTextModal extends Modal {
 
   private submit(): void {
     this.close();
-    this.onSubmit(this.textarea.value);
+    this.onSubmit({ ...this.draft, text: this.textarea.value });
   }
 
   onClose(): void {
@@ -802,6 +883,7 @@ class CopyBoxDeleteModal extends Modal {
 class CopyBoxRender extends MarkdownRenderChild {
   private box!: HTMLDivElement;
   private button!: HTMLButtonElement;
+  private titleButton?: HTMLButtonElement;
   private title!: HTMLDivElement;
   private content!: HTMLDivElement;
   private expandButtons: HTMLButtonElement[] = [];
@@ -811,11 +893,13 @@ class CopyBoxRender extends MarkdownRenderChild {
   constructor(
     containerEl: HTMLElement,
     private readonly plugin: CopyBoxPlugin,
-    private readonly text: string,
+    readonly text: string,
     private info: string,
     readonly sourcePath: string,
     readonly relativeLine: number,
-    private readonly sourceLine?: () => number | null,
+    // Reading view gives the source line; Live Preview finds it in the editor.
+    readonly sourceLine?: () => number | null,
+    readonly live = false,
   ) {
     super(containerEl);
   }
@@ -823,37 +907,42 @@ class CopyBoxRender extends MarkdownRenderChild {
   onload(): void {
     this.box = this.containerEl.createDiv({ cls: "copy-box" });
     this.box.style.setProperty("--copy-box-indent-level", String(indentLevel(this.info)));
-    this.title = this.box.createDiv({ cls: "copy-box-title", text: "Copy Box" });
-    this.button = this.box.createEl("button", {
-      cls: "copy-box-button",
-      attr: { type: "button", "aria-label": "テキストをコピー" },
-    });
-    setIcon(this.button, "copy");
-    setTooltip(this.button, "テキストをコピー");
+    this.title = this.box.createDiv({ cls: "copy-box-title" });
 
-    // Reading view has no source to edit, so offer the edits from the box.
-    if (this.sourceLine) {
-      const sourceLine = this.sourceLine;
-      const more = this.box.createEl("button", {
-        cls: "copy-box-button copy-box-menu-button",
-        attr: { type: "button", "aria-label": "ボックスの操作" },
+    // Controls from left to right: title, edit, copy, more. Only boxes from a note can change it.
+    const controls = this.box.createDiv({ cls: "copy-box-controls" });
+    const editable = this.live || this.sourceLine !== undefined;
+    const control = (cls: string, icon: string, label: string) => {
+      const button = controls.createEl("button", { cls: "copy-box-button " + cls, attr: { type: "button" } });
+      setIcon(button, icon);
+      button.setAttribute("aria-label", label);
+      setTooltip(button, label);
+      return button;
+    };
+    if (editable) {
+      this.titleButton = control("copy-box-title-button", "eye", "");
+      this.registerDomEvent(this.titleButton, "click", event => {
+        event.stopPropagation();
+        void this.plugin.toggleTitle(this, !this.titleVisible());
       });
-      this.box.addClass("copy-box-has-menu");
-      setIcon(more, "more-horizontal");
-      setTooltip(more, "ボックスの操作");
+      const edit = control("copy-box-edit-button", "pencil", "タイトルと本文を編集");
+      this.registerDomEvent(edit, "click", event => {
+        event.stopPropagation();
+        this.plugin.openEditModal(this);
+      });
+    }
+    this.button = control("copy-box-copy-button", "copy", "テキストをコピー");
+    if (editable) {
+      const more = control("copy-box-menu-button", "more-horizontal", "ボックスの操作");
       const showMenu = (event: MouseEvent) => {
         event.preventDefault();
         event.stopPropagation();
-        const line = sourceLine();
-        if (line === null) {
-          new Notice("ボックスの位置を特定できませんでした。編集ビューで操作してください。");
-          return;
-        }
-        this.plugin.showBoxMenu(event, this.sourcePath, line, this.text);
+        this.plugin.showBoxMenu(event, this);
       };
       this.registerDomEvent(more, "click", showMenu);
       this.registerDomEvent(this.box, "contextmenu", showMenu);
     }
+    this.box.style.setProperty("--copy-box-control-count", String(controls.childElementCount));
 
     // Long text shows only its first lines until the box is expanded.
     // Offer the toggle above and below the text, so a long box needs no scrolling to fold.
@@ -926,15 +1015,38 @@ class CopyBoxRender extends MarkdownRenderChild {
     this.box?.remove();
   }
 
+  get fenceInfo(): string {
+    return this.info;
+  }
+
   updateFenceOptions(info: string): void {
     if (info === this.info) return;
     this.info = info;
     this.box.style.setProperty("--copy-box-indent-level", String(indentLevel(info)));
+    this.updateTitle();
+  }
+
+  // A box without its own title setting follows the "show title" setting, as before.
+  titleVisible(): boolean {
+    return boxTitle(this.info).visible ?? this.plugin.settings.showTitle;
+  }
+
+  private updateTitle(): void {
+    const visible = this.titleVisible();
+    this.title.textContent = boxTitle(this.info).text || DEFAULT_TITLE;
+    this.title.hidden = !visible;
+    if (this.titleButton) {
+      const label = visible ? "タイトルを非表示にする" : "タイトルを表示する";
+      setIcon(this.titleButton, visible ? "eye" : "eye-off");
+      this.titleButton.setAttribute("aria-label", label);
+      this.titleButton.setAttribute("aria-pressed", String(visible));
+      setTooltip(this.titleButton, label);
+    }
   }
 
   applySettings(): void {
     applyBoxStyle(this.box, this.plugin.settings);
-    this.title.hidden = !this.plugin.settings.showTitle;
+    this.updateTitle();
     this.updateCollapse();
   }
 
@@ -1046,7 +1158,7 @@ export default class CopyBoxPlugin extends Plugin {
           }
         }
       }
-      this.render(context, container, source, opening?.[3] ?? "");
+      this.render(context, container, source, opening?.[3] ?? "", 0, undefined, true);
     });
 
     this.addCommand({
@@ -1166,7 +1278,8 @@ export default class CopyBoxPlugin extends Plugin {
   }
 
   private insertBox(editor: Editor, text: string): void {
-    insertCopyBox(editor, text, this.settings.defaultIndent, this.codeblockCustomizerEnabled());
+    insertCopyBox(editor, text, this.settings.defaultIndent, this.codeblockCustomizerEnabled(),
+      this.settings.newTitleVisible);
   }
 
   indentUnit(): string {
@@ -1211,52 +1324,104 @@ export default class CopyBoxPlugin extends Plugin {
   }
 
   private render(context: MarkdownPostProcessorContext, container: HTMLElement, source: string,
-    info: string, relativeLine = 0, sourceLine?: () => number | null): void {
-    context.addChild(new CopyBoxRender(container, this, source, info, context.sourcePath, relativeLine, sourceLine));
+    info: string, relativeLine = 0, sourceLine?: () => number | null, live = false): void {
+    context.addChild(new CopyBoxRender(container, this, source, info, context.sourcePath, relativeLine, sourceLine, live));
   }
 
-  showBoxMenu(event: MouseEvent, path: string, line: number, text: string): void {
+  showBoxMenu(event: MouseEvent, render: CopyBoxRender): void {
     new Menu()
-      .addItem(item => item.setTitle("編集").setIcon("pencil").onClick(() => {
-        new CopyBoxTextModal(this.app, "Copy Box を編集", text, next => {
-          void this.editSource(path, lines => {
-            const box = findSourceBox(lines, line, text);
-            if (!box) return false;
-            replaceBoxText(lines, box, next);
-            return true;
-          });
-        }).open();
-      }))
+      .addItem(item => item.setTitle("編集").setIcon("pencil").onClick(() => this.openEditModal(render)))
       .addItem(item => item.setTitle("下にボックスを追加").setIcon("plus").onClick(() => {
-        this.openAddModal(path, (lines, added) => {
-          const box = findSourceBox(lines, line, text);
-          if (!box) return false;
+        this.openAddModal(draft => void this.editBox(render, (lines, box) => {
           // Keep the new box in the same list item or quote, at the same level.
           const indent = continuationPrefix(box.match[1]);
           const level = indentLevel(box.match[3]);
-          lines.splice(box.closing + 1, 0, ...boxLines(added, indent, level, this.codeblockCustomizerEnabled()));
-          return true;
-        });
+          lines.splice(box.closing + 1, 0, ...boxLines(draft, indent, level, this.codeblockCustomizerEnabled()));
+        }));
       }))
       .addSeparator()
       .addItem(item => item.setTitle("削除").setIcon("trash-2").setWarning(true).onClick(() => {
-        new CopyBoxDeleteModal(this.app, text, () => {
-          void this.editSource(path, lines => {
-            const box = findSourceBox(lines, line, text);
-            if (!box) return false;
-            deleteBox(lines, box);
-            return true;
-          });
+        new CopyBoxDeleteModal(this.app, render.text, () => {
+          void this.editBox(render, (lines, box) => deleteBox(lines, box));
         }).open();
       }))
       .showAtMouseEvent(event);
   }
 
-  private openAddModal(path: string, insert: (lines: string[], text: string) => boolean): void {
-    new CopyBoxTextModal(this.app, "Copy Box を追加", "", text => {
-      if (!text.trim()) return;
-      void this.editSource(path, lines => insert(lines, text));
+  openEditModal(render: CopyBoxRender): void {
+    const title = boxTitle(render.fenceInfo);
+    const initial = { text: render.text, title: title.text, titleVisible: render.titleVisible() };
+    new CopyBoxTextModal(this.app, "Copy Box を編集", initial, draft => {
+      void this.editBox(render, (lines, box) => {
+        // Write the title only when it changed, so an untouched box keeps following the setting.
+        const titleChanged = draft.title !== initial.title || draft.titleVisible !== initial.titleVisible;
+        const info = titleChanged ? setFenceTitle(box.match[3], draft.title, draft.titleVisible) : box.match[3];
+        replaceBoxText(lines, box, draft.text, info);
+      });
+      if (draft.titleVisible !== initial.titleVisible) this.rememberTitleVisible(draft.titleVisible);
     }).open();
+  }
+
+  async toggleTitle(render: CopyBoxRender, visible: boolean): Promise<void> {
+    const changed = await this.editBox(render, (lines, box) => {
+      setOpeningInfo(lines, box, setFenceTitle(box.match[3], boxTitle(box.match[3]).text, visible));
+    });
+    if (!changed) return;
+    // Show the change at once; the rendered note catches up from the source.
+    render.updateFenceOptions(setFenceTitle(render.fenceInfo, boxTitle(render.fenceInfo).text, visible));
+    this.rememberTitleVisible(visible);
+  }
+
+  private rememberTitleVisible(visible: boolean): void {
+    if (this.settings.newTitleVisible !== visible) this.updateSetting("newTitleVisible", visible);
+  }
+
+  private openAddModal(onSubmit: (draft: BoxDraft) => void): void {
+    const initial = { text: "", title: "", titleVisible: this.settings.newTitleVisible };
+    new CopyBoxTextModal(this.app, "Copy Box を追加", initial, draft => {
+      if (!draft.text.trim()) return;
+      this.rememberTitleVisible(draft.titleVisible);
+      onSubmit(draft);
+    }).open();
+  }
+
+  // Change the source of a rendered box: in the editor for Live Preview, in the file for reading view.
+  private async editBox(render: CopyBoxRender, edit: (lines: string[], box: SourceBox) => void): Promise<boolean> {
+    const apply = (lines: string[], line: number | null) => {
+      const box = line === null ? null : findSourceBox(lines, line, render.text);
+      if (!box) return false;
+      edit(lines, box);
+      return true;
+    };
+    if (render.containerEl.closest(".markdown-embed")) {
+      new Notice("埋め込み表示のボックスは編集できません。元のノートで操作してください。");
+      return false;
+    }
+    if (render.live) {
+      const editorEl = render.containerEl.closest<HTMLElement>(".cm-editor");
+      const widget = render.containerEl.closest<HTMLElement>(".cm-embed-block");
+      const view = editorEl && EditorView.findFromDOM(editorEl);
+      const editor = view?.state.field(editorInfoField, false)?.editor;
+      if (!view || !widget || !editor) {
+        new Notice("ボックスの位置を特定できませんでした。編集ビューで操作してください。");
+        return false;
+      }
+      const line = view.state.doc.lineAt(view.posAtDOM(widget)).number - 1 + render.relativeLine;
+      const before = editor.getValue();
+      const lines = before.split("\n");
+      if (!apply(lines, line)) {
+        new Notice("ボックスの位置を特定できませんでした。ノートが変更された可能性があります。");
+        return false;
+      }
+      replaceChangedText(editor, before, lines.join("\n"));
+      return true;
+    }
+    const sourceLine = render.sourceLine?.() ?? null;
+    if (sourceLine === null) {
+      new Notice("ボックスの位置を特定できませんでした。編集ビューで操作してください。");
+      return false;
+    }
+    return this.editSource(render.sourcePath, lines => apply(lines, sourceLine));
   }
 
   // Right-click on a list item or block in reading view to add a box below it.
@@ -1288,13 +1453,13 @@ export default class CopyBoxPlugin extends Plugin {
     event.preventDefault();
     new Menu()
       .addItem(menuItem => menuItem.setTitle("この下に Copy Box を追加").setIcon("plus").onClick(() => {
-        this.openAddModal(file.path, (lines, text) => lines[line] === expected &&
-          insertBoxAfter(lines, line, text, this.settings.defaultIndent, this.codeblockCustomizerEnabled()));
+        this.openAddModal(draft => void this.editSource(file.path, lines => lines[line] === expected &&
+          insertBoxAfter(lines, line, draft, this.settings.defaultIndent, this.codeblockCustomizerEnabled())));
       }))
       .showAtMouseEvent(event);
   }
 
-  private async editSource(path: string, edit: (lines: string[]) => boolean): Promise<void> {
+  private async editSource(path: string, edit: (lines: string[]) => boolean): Promise<boolean> {
     const file = this.app.vault.getFileByPath(path);
     let applied = false;
     try {
@@ -1306,9 +1471,10 @@ export default class CopyBoxPlugin extends Plugin {
       });
     } catch {
       new Notice("ノートを更新できませんでした。");
-      return;
+      return false;
     }
     if (!applied) new Notice("ボックスの位置を特定できませんでした。ノートが変更された可能性があります。");
+    return applied;
   }
 
   private syncLiveOptions(view: EditorView): void {
