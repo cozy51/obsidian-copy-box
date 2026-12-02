@@ -73,6 +73,15 @@ item_A*01
 ```
 ````
 
+## Codeblock Customizer との併用
+
+Codeblock Customizer を有効にしていると、編集中のボックスにも同プラグインのヘッダー（「Plain text」など）や背景が付きます。Copy Box は、Codeblock Customizer が有効なときに次のように動作し、ボックスを同プラグインの対象から外します。
+
+- コマンドで作るボックスの開始フェンスに `exclude` を付けます（例: `` ```copybox indent=1 exclude ``）。
+- ノートを開いたときに、`exclude` のないボックスの開始フェンスに `exclude` を追加します。ほかのコードブロック内に書いた例は変更しません。
+
+`exclude` は Codeblock Customizer が対象外にするための指定で、Copy Box の表示やコピー内容には影響しません。Codeblock Customizer の設定で除外する言語に `copybox` を追加する方法では、箇条書き記号と同じ行にある開始フェンス（`` - ```copybox ``）を除外できないため、この方法を使います。
+
 ## 設定
 
 **設定 → Copy Box** で変更できます。

@@ -61,6 +61,10 @@ const FENCE_START = /^((?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*)
 // container, make Markdown treat the rest of the note as part of the box.
 const LOOSE_CLOSING = /^([ \t\u00a0\u3000>]*)(`{3,}|~{3,})[ \t\u00a0\u3000]*$/;
 const INDENT_ATTRIBUTE = /([ \t]+)indent=(\d+)(?=[ \t]|$)/;
+// Codeblock Customizer skips code blocks whose opening line has this word.
+// Its language exclusion setting cannot match a fence that starts on a list item line.
+const EXCLUDE_FLAG = /(?:^|[ \t])exclude(?=[ \t]|$)/i;
+const CODEBLOCK_CUSTOMIZER = "codeblock-customizer";
 const MAX_INDENT = 99;
 
 const COLOR_PROPERTIES = {
@@ -226,6 +230,25 @@ function repairClosingFences(editor: Editor, lines: Iterable<number>): void {
   if (changes.length) editor.transaction({ changes });
 }
 
+function appendFenceOption(info: string, option: string): string {
+  return info.replace(/[ \t]*$/, trailing => " " + option + trailing);
+}
+
+// Add the exclude flag to real Copy Box fences, not to examples inside other code blocks.
+function excludeFromCodeblockCustomizer(editor: Editor): void {
+  const changes: EditorChange[] = [];
+  for (let line = 0; line < editor.lineCount(); line++) {
+    const text = editor.getLine(line);
+    const opening = FENCE_START.exec(text);
+    if (!opening || EXCLUDE_FLAG.test(opening[3])) continue;
+    const box = copyBoxFenceAt(editor, { line, ch: opening[1].length + 1 });
+    if (!box || box.opening.line !== line) continue;
+    const from = text.length - opening[3].length;
+    changes.push({ from: { line, ch: from }, to: { line, ch: text.length }, text: appendFenceOption(opening[3], "exclude") });
+  }
+  if (changes.length) editor.transaction({ changes });
+}
+
 function changeIndent(editor: Editor, box: CopyBoxFence, step: number): void {
   const level = indentLevel(box.info);
   const next = Math.max(0, Math.min(MAX_INDENT, level + step));
@@ -235,7 +258,7 @@ function changeIndent(editor: Editor, box: CopyBoxFence, step: number): void {
   if (INDENT_ATTRIBUTE.test(box.info)) {
     info = box.info.replace(INDENT_ATTRIBUTE, "$1indent=" + next);
   } else {
-    info = box.info.replace(/[ \t]*$/, trailing => " indent=" + next + trailing);
+    info = appendFenceOption(box.info, "indent=" + next);
   }
   const line = box.opening.line;
   const end = editor.getLine(line).length;
@@ -394,7 +417,7 @@ function listContinuationIndent(editor: Editor, line: number, indent: string): s
   return width < 4 ? indent : "";
 }
 
-function insertCopyBox(editor: Editor, text: string, level: number): void {
+function insertCopyBox(editor: Editor, text: string, level: number, exclude: boolean): void {
   const from = editor.getCursor("from");
   const to = editor.getCursor("to");
   const original = editor.getLine(from.line);
@@ -437,7 +460,8 @@ function insertCopyBox(editor: Editor, text: string, level: number): void {
   const fence = "`".repeat(fenceWidth);
   const { lines, info } = encodeLineEndings(text);
   const body = lines.map(line => indent + line).join("\n");
-  const replacement = openingPrefix + fence + "copybox indent=" + level + info + "\n" + body +
+  const options = " indent=" + level + info + (exclude ? " exclude" : "");
+  const replacement = openingPrefix + fence + "copybox" + options + "\n" + body +
     "\n" + indent + fence + closingSuffix;
 
   editor.replaceRange(replacement, replaceFrom, replaceTo);
@@ -611,14 +635,14 @@ export default class CopyBoxPlugin extends Plugin {
     this.addCommand({
       id: "insert",
       name: "空のボックスを挿入",
-      editorCallback: editor => insertCopyBox(editor, "", this.settings.defaultIndent),
+      editorCallback: editor => this.insertBox(editor, ""),
     });
     this.addCommand({
       id: "convert-selection",
       name: "選択テキストをボックスに変換",
       editorCheckCallback: (checking, editor) => {
         if (!editor.somethingSelected()) return false;
-        if (!checking) insertCopyBox(editor, editor.getSelection(), this.settings.defaultIndent);
+        if (!checking) this.insertBox(editor, editor.getSelection());
         return true;
       },
     });
@@ -692,6 +716,7 @@ export default class CopyBoxPlugin extends Plugin {
         if (LOOSE_CLOSING.test(editor.getLine(line))) lines.push(line);
       }
       if (lines.length) repairClosingFences(editor, lines);
+      if (this.codeblockCustomizerEnabled()) excludeFromCodeblockCustomizer(editor);
     }));
 
     this.addSettingTab(new CopyBoxSettingTab(this));
@@ -714,6 +739,15 @@ export default class CopyBoxPlugin extends Plugin {
       const editor = update.view.state.field(editorInfoField, false)?.editor;
       if (editor) repairClosingFences(editor, lines);
     });
+  }
+
+  private codeblockCustomizerEnabled(): boolean {
+    const plugins = (this.app as unknown as { plugins?: { enabledPlugins?: Set<string> } }).plugins;
+    return plugins?.enabledPlugins?.has(CODEBLOCK_CUSTOMIZER) ?? false;
+  }
+
+  private insertBox(editor: Editor, text: string): void {
+    insertCopyBox(editor, text, this.settings.defaultIndent, this.codeblockCustomizerEnabled());
   }
 
   indentUnit(): string {
@@ -784,7 +818,7 @@ export default class CopyBoxPlugin extends Plugin {
       new Notice("クリップボードにテキストがありません。");
       return;
     }
-    insertCopyBox(editor, text, this.settings.defaultIndent);
+    this.insertBox(editor, text);
   }
 }
 
