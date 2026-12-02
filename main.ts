@@ -4,6 +4,7 @@ import { EditorView, keymap, type ViewUpdate } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { parser } from "@lezer/markdown";
 import {
+  type App,
   type ButtonComponent,
   type ColorComponent,
   type Editor,
@@ -13,6 +14,8 @@ import {
   type MarkdownPostProcessorContext,
   MarkdownRenderChild,
   MarkdownView,
+  Menu,
+  Modal,
   Notice,
   Plugin,
   PluginSettingTab,
@@ -470,6 +473,192 @@ function insertCopyBox(editor: Editor, text: string, level: number, exclude: boo
   editor.focus();
 }
 
+// ---- Editing a note's source from reading view ----
+
+interface SourceBox {
+  opening: number;
+  closing: number;
+  match: RegExpExecArray;
+}
+
+function splitSource(data: string): { lines: string[]; eol: string } {
+  return { lines: data.split(/\r\n|\r|\n/), eol: data.includes("\r\n") ? "\r\n" : "\n" };
+}
+
+// The Markdown containers that every line of a box repeats, without list markers.
+function continuationPrefix(openingPrefix: string): string {
+  return openingPrefix.replace(/(?:[-+*]|\d{1,9}[.)])(?=[ \t])/g, marker => " ".repeat(marker.length));
+}
+
+function stripContainer(line: string, prefix: string): string {
+  if (line.startsWith(prefix)) return line.slice(prefix.length);
+  const quotes = prefix.split(">").length - 1;
+  if (!quotes) return stripIndent(line, columns(prefix));
+  return line.replace(new RegExp("^(?:[ \\t]*>[ \\t]?){0," + quotes + "}"), "");
+}
+
+function sourceBoxes(lines: string[]): SourceBox[] {
+  const text = lines.join("\n");
+  const bodyStart = /^---[ \t]*\n(?:[^\n]*\n)*?---[ \t]*(?:\n|$)/.exec(text)?.[0].length ?? 0;
+  const lineStarts = [0];
+  for (const line of lines) lineStarts.push(lineStarts[lineStarts.length - 1] + line.length + 1);
+  const lineAt = (offset: number) => {
+    let low = 0;
+    let high = lines.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (lineStarts[middle] <= offset) low = middle; else high = middle - 1;
+    }
+    return low;
+  };
+
+  const boxes: SourceBox[] = [];
+  parser.parse(text.slice(bodyStart)).iterate({
+    enter: node => {
+      if (node.name !== "FencedCode") return;
+      const marks = node.node.getChildren("CodeMark");
+      if (marks.length !== 2) return false;
+      const opening = lineAt(marks[0].from + bodyStart);
+      const match = FENCE_START.exec(lines[opening]);
+      if (!match || lineStarts[opening] + match[1].length !== marks[0].from + bodyStart) return false;
+      boxes.push({ opening, closing: lineAt(marks[1].from + bodyStart), match });
+      return false;
+    },
+  });
+  return boxes;
+}
+
+function boxText(lines: string[], box: SourceBox): string {
+  const prefix = continuationPrefix(box.match[1]);
+  return lines.slice(box.opening + 1, box.closing).map(line => stripContainer(line, prefix)).join("\n");
+}
+
+// Find the box that reading view rendered, even if lines above it have changed since.
+function findSourceBox(lines: string[], expectedLine: number, text: string): SourceBox | null {
+  const boxes = sourceBoxes(lines);
+  const expected = boxes.find(box => box.opening === expectedLine);
+  if (expected && boxText(lines, expected) === text) return expected;
+  const same = boxes.filter(box => boxText(lines, box) === text);
+  return same.length === 1 ? same[0] : null;
+}
+
+function fenceFor(text: string, char: string, minimum: number): string {
+  let width = Math.max(3, minimum);
+  for (const run of text.match(char === "`" ? /`+/g : /~+/g) ?? []) width = Math.max(width, run.length + 1);
+  return char.repeat(width);
+}
+
+function replaceBoxText(lines: string[], box: SourceBox, text: string): void {
+  const [, openingPrefix, oldFence, info] = box.match;
+  const prefix = continuationPrefix(openingPrefix);
+  const fence = fenceFor(text, oldFence[0], oldFence.length);
+  // A textarea always uses LF, so the stored line endings no longer apply.
+  const options = info.replace(/[ \t]+eol=\S*/g, "");
+  const closing = lines[box.closing].replace(/(`{3,}|~{3,})/, fence);
+  const body = text.split("\n").map(line => prefix + line);
+  lines.splice(box.opening, box.closing - box.opening + 1,
+    openingPrefix + fence + "copybox" + options, ...body, closing);
+}
+
+function deleteBox(lines: string[], box: SourceBox): void {
+  let count = box.closing - box.opening + 1;
+  const before = lines[box.opening - 1];
+  const after = lines[box.closing + 1];
+  // Do not leave two blank lines where the box was.
+  if ((before === undefined || !before.trim()) && after !== undefined && !after.trim()) count++;
+  // A box that starts on a list item line keeps the list item.
+  const item = LIST_START.exec(lines[box.opening]);
+  if (item && box.match[1].length >= item[0].length) {
+    lines.splice(box.opening, count, box.match[1].replace(/[ \t]+$/, ""));
+  } else {
+    lines.splice(box.opening, count);
+  }
+}
+
+function boxLines(text: string, indent: string, level: number, exclude: boolean): string[] {
+  const fence = fenceFor(text, "`", 3);
+  const options = " indent=" + level + (exclude ? " exclude" : "");
+  return [indent + fence + "copybox" + options, ...text.split("\n").map(line => indent + line), indent + fence];
+}
+
+// Insert a box below a list item line, inside that item, or below another block.
+function insertBoxAfter(lines: string[], line: number, text: string, level: number, exclude: boolean): boolean {
+  if (line < 0 || line >= lines.length) return false;
+  const item = LIST_START.exec(lines[line]);
+  if (item) {
+    // Skip the rest of the item's paragraph.
+    let end = line;
+    while (end + 1 < lines.length && lines[end + 1].trim() && !LIST_START.test(lines[end + 1]) &&
+      !/^[ \t>]*(`{3,}|~{3,})/.test(lines[end + 1])) end++;
+    // Keep the item's own tabs or spaces and align with the item text.
+    const indent = item[1] + " ".repeat(columns(item[0]) - columns(item[1]));
+    lines.splice(end + 1, 0, ...boxLines(text, indent, level, exclude));
+    return true;
+  }
+  if (/^[ \t]*>/.test(lines[line])) return false;
+  const box = boxLines(text, "", level, exclude);
+  const needsBlank = lines[line].trim() !== "";
+  lines.splice(line + 1, 0, ...(needsBlank ? ["", ...box] : box));
+  return true;
+}
+
+class CopyBoxTextModal extends Modal {
+  private textarea!: HTMLTextAreaElement;
+
+  constructor(app: App, private readonly heading: string, private readonly initial: string,
+    private readonly onSubmit: (text: string) => void) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.setTitle(this.heading);
+    this.textarea = this.contentEl.createEl("textarea", { cls: "copy-box-editor" });
+    this.textarea.value = this.initial;
+    this.textarea.rows = Math.min(12, Math.max(3, this.initial.split("\n").length + 1));
+    this.textarea.spellcheck = false;
+    this.scope.register(["Mod"], "Enter", () => {
+      this.submit();
+      return false;
+    });
+    new Setting(this.contentEl)
+      .setDesc("Ctrl/Cmd + Enter で保存")
+      .addButton(button => button.setButtonText("キャンセル").onClick(() => this.close()))
+      .addButton(button => button.setButtonText("保存").setCta().onClick(() => this.submit()));
+    window.setTimeout(() => this.textarea.focus());
+  }
+
+  private submit(): void {
+    this.close();
+    this.onSubmit(this.textarea.value);
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+  }
+}
+
+class CopyBoxDeleteModal extends Modal {
+  constructor(app: App, private readonly text: string, private readonly onConfirm: () => void) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.setTitle("Copy Box を削除");
+    this.contentEl.createEl("p", { text: "このボックスをノートから削除しますか？" });
+    if (this.text) this.contentEl.createDiv({ cls: "copy-box-delete-preview", text: this.text });
+    new Setting(this.contentEl)
+      .addButton(button => button.setButtonText("キャンセル").onClick(() => this.close()))
+      .addButton(button => button.setButtonText("削除").setWarning().onClick(() => {
+        this.close();
+        this.onConfirm();
+      }));
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+  }
+}
+
 class CopyBoxRender extends MarkdownRenderChild {
   private box!: HTMLDivElement;
   private button!: HTMLButtonElement;
@@ -482,6 +671,7 @@ class CopyBoxRender extends MarkdownRenderChild {
     private info: string,
     readonly sourcePath: string,
     readonly relativeLine: number,
+    private readonly sourceLine?: () => number | null,
   ) {
     super(containerEl);
   }
@@ -496,6 +686,30 @@ class CopyBoxRender extends MarkdownRenderChild {
     });
     setIcon(this.button, "copy");
     setTooltip(this.button, "テキストをコピー");
+
+    // Reading view has no source to edit, so offer the edits from the box.
+    if (this.sourceLine) {
+      const sourceLine = this.sourceLine;
+      const more = this.box.createEl("button", {
+        cls: "copy-box-button copy-box-menu-button",
+        attr: { type: "button", "aria-label": "ボックスの操作" },
+      });
+      this.box.addClass("copy-box-has-menu");
+      setIcon(more, "more-horizontal");
+      setTooltip(more, "ボックスの操作");
+      const showMenu = (event: MouseEvent) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const line = sourceLine();
+        if (line === null) {
+          new Notice("ボックスの位置を特定できませんでした。編集ビューで操作してください。");
+          return;
+        }
+        this.plugin.showBoxMenu(event, this.sourcePath, line, this.text);
+      };
+      this.registerDomEvent(more, "click", showMenu);
+      this.registerDomEvent(this.box, "contextmenu", showMenu);
+    }
 
     const content = this.box.createDiv({ cls: "copy-box-text" });
     content.textContent = this.text;
@@ -583,6 +797,7 @@ export default class CopyBoxPlugin extends Plugin {
   settings: CopyBoxSettings = { ...DEFAULTS };
   readonly rendered = new Set<CopyBoxRender>();
   private readonly previewOptions = new Map<string, string>();
+  private readonly sections = new WeakMap<HTMLElement, MarkdownPostProcessorContext>();
   private saveQueue = Promise.resolve();
 
   async onload(): Promise<void> {
@@ -591,6 +806,7 @@ export default class CopyBoxPlugin extends Plugin {
     // In reading view and rendered list sections, Obsidian has already removed
     // container indentation from the generated <code> element.
     this.registerMarkdownPostProcessor((root, context) => {
+      this.sections.set(root, context);
       const blocks = root.querySelectorAll<HTMLElement>("pre > code.language-copybox");
       if (!blocks.length) return;
 
@@ -610,7 +826,11 @@ export default class CopyBoxPlugin extends Plugin {
         const container = root.ownerDocument.createElement("div");
         container.className = "block-language-copybox";
         pre.replaceWith(container);
-        this.render(context, container, source, info, relativeLine);
+        const sourceLine = () => {
+          const current = context.getSectionInfo(root);
+          return current ? current.lineStart + relativeLine : null;
+        };
+        this.render(context, container, source, info, relativeLine, section ? sourceLine : undefined);
       }
     }, -100);
 
@@ -719,6 +939,8 @@ export default class CopyBoxPlugin extends Plugin {
       if (this.codeblockCustomizerEnabled()) excludeFromCodeblockCustomizer(editor);
     }));
 
+    this.registerDomEvent(document, "contextmenu", event => this.readingViewMenu(event));
+
     this.addSettingTab(new CopyBoxSettingTab(this));
   }
 
@@ -771,8 +993,102 @@ export default class CopyBoxPlugin extends Plugin {
   }
 
   private render(context: MarkdownPostProcessorContext, container: HTMLElement, source: string,
-    info: string, relativeLine = 0): void {
-    context.addChild(new CopyBoxRender(container, this, source, info, context.sourcePath, relativeLine));
+    info: string, relativeLine = 0, sourceLine?: () => number | null): void {
+    context.addChild(new CopyBoxRender(container, this, source, info, context.sourcePath, relativeLine, sourceLine));
+  }
+
+  showBoxMenu(event: MouseEvent, path: string, line: number, text: string): void {
+    new Menu()
+      .addItem(item => item.setTitle("編集").setIcon("pencil").onClick(() => {
+        new CopyBoxTextModal(this.app, "Copy Box を編集", text, next => {
+          void this.editSource(path, lines => {
+            const box = findSourceBox(lines, line, text);
+            if (!box) return false;
+            replaceBoxText(lines, box, next);
+            return true;
+          });
+        }).open();
+      }))
+      .addItem(item => item.setTitle("下にボックスを追加").setIcon("plus").onClick(() => {
+        this.openAddModal(path, lines => {
+          const box = findSourceBox(lines, line, text);
+          return box ? box.closing : null;
+        });
+      }))
+      .addSeparator()
+      .addItem(item => item.setTitle("削除").setIcon("trash-2").setWarning(true).onClick(() => {
+        new CopyBoxDeleteModal(this.app, text, () => {
+          void this.editSource(path, lines => {
+            const box = findSourceBox(lines, line, text);
+            if (!box) return false;
+            deleteBox(lines, box);
+            return true;
+          });
+        }).open();
+      }))
+      .showAtMouseEvent(event);
+  }
+
+  private openAddModal(path: string, target: (lines: string[]) => number | null): void {
+    new CopyBoxTextModal(this.app, "Copy Box を追加", "", text => {
+      if (!text.trim()) return;
+      void this.editSource(path, lines => {
+        const line = target(lines);
+        return line !== null &&
+          insertBoxAfter(lines, line, text, this.settings.defaultIndent, this.codeblockCustomizerEnabled());
+      });
+    }).open();
+  }
+
+  // Right-click on a list item or block in reading view to add a box below it.
+  private readingViewMenu(event: MouseEvent): void {
+    if (event.defaultPrevented || !(event.target instanceof Element)) return;
+    const target = event.target;
+    if (target.closest(".block-language-copybox, a, input, button, img, .internal-embed, .mod-frontmatter")) return;
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    const file = view?.file;
+    if (!view || !file || view.getMode() !== "preview" || !view.previewMode.containerEl.contains(target)) return;
+    if (target.ownerDocument.getSelection()?.isCollapsed === false) return;
+
+    let root: HTMLElement | null = target.closest("div");
+    while (root && !this.sections.has(root)) root = root.parentElement?.closest("div") ?? null;
+    const context = root && this.sections.get(root);
+    const section = root && context?.getSectionInfo(root);
+    if (!root || !context || !section || context.sourcePath !== file.path) return;
+
+    const item = target.closest<HTMLElement>("li[data-line]");
+    let line: number;
+    if (item && root.contains(item)) {
+      line = section.lineStart + Number(item.dataset.line);
+    } else if (!root.querySelector("li")) {
+      line = section.lineEnd;
+    } else {
+      return;
+    }
+    const expected = section.text.split(LINE_ENDING)[line];
+    event.preventDefault();
+    new Menu()
+      .addItem(menuItem => menuItem.setTitle("この下に Copy Box を追加").setIcon("plus").onClick(() => {
+        this.openAddModal(file.path, lines => lines[line] === expected ? line : null);
+      }))
+      .showAtMouseEvent(event);
+  }
+
+  private async editSource(path: string, edit: (lines: string[]) => boolean): Promise<void> {
+    const file = this.app.vault.getFileByPath(path);
+    let applied = false;
+    try {
+      if (!file) throw new Error("File not found");
+      await this.app.vault.process(file, data => {
+        const { lines, eol } = splitSource(data);
+        applied = edit(lines);
+        return applied ? lines.join(eol) : data;
+      });
+    } catch {
+      new Notice("ノートを更新できませんでした。");
+      return;
+    }
+    if (!applied) new Notice("ボックスの位置を特定できませんでした。ノートが変更された可能性があります。");
   }
 
   private syncLiveOptions(view: EditorView): void {

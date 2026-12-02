@@ -77,6 +77,34 @@
   outline-offset: -2px;
 }
 
+.copy-box > button.copy-box-menu-button {
+  inset-inline-end: calc(2 * var(--copy-box-control-gap) + var(--copy-box-control-size));
+}
+
+.copy-box.copy-box-has-menu {
+  padding-inline-end: max(var(--copy-box-padding, 12px),
+      calc(2 * var(--copy-box-control-size) + 3 * var(--copy-box-control-gap)));
+}
+
+textarea.copy-box-editor {
+  display: block;
+  inline-size: 100%;
+  min-block-size: 6em;
+  resize: vertical;
+  font-family: var(--font-text, inherit);
+  tab-size: 4;
+}
+
+.copy-box-delete-preview {
+  max-block-size: 10em;
+  overflow: auto;
+  padding: 8px 12px;
+  border-radius: var(--radius-s, 4px);
+  background-color: var(--background-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .copy-box-button > svg {
   inline-size: 16px;
   block-size: 16px;
