@@ -64,6 +64,10 @@
   cursor: pointer;
 }
 
+.copy-box > button.copy-box-expand.copy-box-expand-top {
+  margin-block: 0 4px;
+}
+
 .copy-box > button.copy-box-expand:hover {
   text-decoration: underline;
 }

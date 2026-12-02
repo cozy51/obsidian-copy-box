@@ -689,7 +689,7 @@ class CopyBoxRender extends MarkdownRenderChild {
   private button!: HTMLButtonElement;
   private title!: HTMLDivElement;
   private content!: HTMLDivElement;
-  private expandButton!: HTMLButtonElement;
+  private expandButtons: HTMLButtonElement[] = [];
   private expanded = false;
 
   constructor(
@@ -739,17 +739,23 @@ class CopyBoxRender extends MarkdownRenderChild {
       this.registerDomEvent(this.box, "contextmenu", showMenu);
     }
 
+    // Long text shows only its first lines until the box is expanded.
+    // Offer the toggle above and below the text, so a long box needs no scrolling to fold.
+    const top = this.box.createEl("button", { cls: "copy-box-expand copy-box-expand-top", attr: { type: "button" } });
     this.content = this.box.createDiv({ cls: "copy-box-text" });
     this.content.textContent = this.text;
-
-    // Long text shows only its first lines until the box is expanded.
-    this.expandButton = this.box.createEl("button", { cls: "copy-box-expand", attr: { type: "button" } });
-    this.expandButton.hidden = true;
-    this.registerDomEvent(this.expandButton, "click", event => {
-      event.stopPropagation();
-      this.expanded = !this.expanded;
-      this.updateCollapse();
-    });
+    const bottom = this.box.createEl("button", { cls: "copy-box-expand", attr: { type: "button" } });
+    this.expandButtons = [top, bottom];
+    for (const button of this.expandButtons) {
+      button.hidden = true;
+      this.registerDomEvent(button, "click", event => {
+        event.stopPropagation();
+        this.expanded = !this.expanded;
+        this.updateCollapse();
+        // After folding from the bottom, bring the start of the box back into view.
+        if (!this.expanded) this.box.scrollIntoView({ block: "nearest" });
+      });
+    }
     const view = this.containerEl.ownerDocument.defaultView;
     if (view) {
       const observer = new view.ResizeObserver(() => this.updateCollapse());
@@ -838,11 +844,13 @@ class CopyBoxRender extends MarkdownRenderChild {
     if (this.content.classList.contains("copy-box-collapsed") !== collapsed) {
       this.content.classList.toggle("copy-box-collapsed", collapsed);
     }
-    this.expandButton.hidden = !overflowing;
     const label = this.expanded ? "折りたたむ" : "すべて表示（" + this.text.split("\n").length + " 行）";
-    if (this.expandButton.textContent !== label) {
-      this.expandButton.textContent = label;
-      this.expandButton.setAttribute("aria-expanded", String(this.expanded));
+    for (const button of this.expandButtons) {
+      button.hidden = !overflowing;
+      if (button.textContent !== label) {
+        button.textContent = label;
+        button.setAttribute("aria-expanded", String(this.expanded));
+      }
     }
   }
 
