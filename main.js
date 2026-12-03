@@ -4820,11 +4820,11 @@ function looseText(text) {
 function findSourceBox(lines, expectedLine, text) {
   const boxes = sourceBoxes(lines);
   const expected = boxes.find((box) => box.opening === expectedLine) ?? fenceFromLine(lines, expectedLine);
-  if (expected && looseText(boxText(lines, expected)) === looseText(text)) return expected;
   for (const same of [
     (box) => boxText(lines, box) === text,
     (box) => looseText(boxText(lines, box)) === looseText(text)
   ]) {
+    if (expected && same(expected)) return expected;
     const found = boxes.filter(same);
     if (found.length === 1) return found[0];
     if (found.length > 1) return null;

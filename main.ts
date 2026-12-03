@@ -702,15 +702,18 @@ function looseText(text: string): string {
 }
 
 // Find the box that reading view rendered, even if lines above it have changed since.
+// The expected line can be stale, so a box there wins only at the closest match level:
+// exact text first, then text that differs only in whitespace.
 function findSourceBox(lines: string[], expectedLine: number, text: string): SourceBox | null {
   const boxes = sourceBoxes(lines);
   // Reading view found a box on this line, so trust it even if CommonMark parsers differ.
   const expected = boxes.find(box => box.opening === expectedLine) ?? fenceFromLine(lines, expectedLine);
-  if (expected && looseText(boxText(lines, expected)) === looseText(text)) return expected;
   for (const same of [(box: SourceBox) => boxText(lines, box) === text,
     (box: SourceBox) => looseText(boxText(lines, box)) === looseText(text)]) {
+    if (expected && same(expected)) return expected;
     const found = boxes.filter(same);
     if (found.length === 1) return found[0];
+    // Several boxes match equally well, so guessing could change the wrong one.
     if (found.length > 1) return null;
   }
   return null;
