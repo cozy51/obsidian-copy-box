@@ -4968,6 +4968,7 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
   onload() {
     this.box = this.containerEl.createDiv({ cls: "copy-box" });
     this.box.style.setProperty("--copy-box-indent-level", String(indentLevel(this.info)));
+    this.box.createDiv({ cls: "copy-box-control-spacer", attr: { "aria-hidden": "true" } });
     this.title = this.box.createDiv({ cls: "copy-box-title" });
     const controls = this.box.createDiv({ cls: "copy-box-controls" });
     const editable = this.live || this.sourceLine !== void 0;
