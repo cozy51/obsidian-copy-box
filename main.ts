@@ -888,6 +888,8 @@ class CopyBoxRender extends MarkdownRenderChild {
   onload(): void {
     this.box = this.containerEl.createDiv({ cls: "copy-box" });
     this.box.style.setProperty("--copy-box-indent-level", String(indentLevel(this.info)));
+    // Only the lines beside the controls wrap early; the rest use the full width.
+    this.box.createDiv({ cls: "copy-box-control-spacer", attr: { "aria-hidden": "true" } });
     this.title = this.box.createDiv({ cls: "copy-box-title" });
 
     // Controls from left to right: edit, copy, more. Only boxes from a note can change it.
