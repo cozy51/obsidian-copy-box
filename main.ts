@@ -157,6 +157,8 @@ const INDENT_ATTRIBUTE = /([ \t]+)indent=(\d+)(?=[ \t]|$)/;
 const EXCLUDE_FLAG = /(?:^|[ \t])exclude(?=[ \t]|$)/i;
 const CODEBLOCK_CUSTOMIZER = "codeblock-customizer";
 const MAX_INDENT = 99;
+// A box without indent= in its opening fence sits one level in, like a new box by default.
+const OMITTED_INDENT = 1;
 
 // Each color setting, the variable it sets, and the resolved color that the box shows.
 const COLOR_VARIABLES = {
@@ -251,7 +253,7 @@ function restoreLineEndings(text: string, info: string): string {
 }
 
 function indentLevel(info: string): number {
-  return Math.min(MAX_INDENT, Number(INDENT_ATTRIBUTE.exec(fenceAttributes(info))?.[2] ?? 0));
+  return Math.min(MAX_INDENT, Number(INDENT_ATTRIBUTE.exec(fenceAttributes(info))?.[2] ?? OMITTED_INDENT));
 }
 
 // ---- Box titles in the opening fence: title="..." ----
