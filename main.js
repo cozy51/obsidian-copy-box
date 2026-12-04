@@ -4390,6 +4390,7 @@ var INDENT_ATTRIBUTE = /([ \t]+)indent=(\d+)(?=[ \t]|$)/;
 var EXCLUDE_FLAG = /(?:^|[ \t])exclude(?=[ \t]|$)/i;
 var CODEBLOCK_CUSTOMIZER = "codeblock-customizer";
 var MAX_INDENT = 99;
+var OMITTED_INDENT = 1;
 var COLOR_VARIABLES = {
   background: ["--copy-box-background", "--copy-box-effective-background"],
   color: ["--copy-box-color", "--copy-box-effective-color"],
@@ -4466,7 +4467,7 @@ function restoreLineEndings(text, info) {
   return text.replace(/\n/g, () => endings[Number(eol[index++])]);
 }
 function indentLevel(info) {
-  return Math.min(MAX_INDENT, Number(INDENT_ATTRIBUTE.exec(fenceAttributes(info))?.[2] ?? 0));
+  return Math.min(MAX_INDENT, Number(INDENT_ATTRIBUTE.exec(fenceAttributes(info))?.[2] ?? OMITTED_INDENT));
 }
 var TITLE_ATTRIBUTE = /(^|[ \t]+)title="((?:[^"\\]|\\.)*)"/;
 var TITLE_DISPLAY = /(?:^|[ \t]+)(show|hide)-title(?=[ \t]|$)/g;
