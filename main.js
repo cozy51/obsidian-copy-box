@@ -4818,8 +4818,7 @@ function fenceFromLine(lines, line) {
 function looseText(text) {
   return text.split("\n").map((line) => line.trim()).join("\n").replace(/^\n+|\n+$/g, "");
 }
-function findSourceBox(lines, expectedLine, text) {
-  const boxes = sourceBoxes(lines);
+function findSourceBox(lines, expectedLine, text, boxes = sourceBoxes(lines)) {
   const expected = boxes.find((box) => box.opening === expectedLine) ?? fenceFromLine(lines, expectedLine);
   for (const same of [
     (box) => boxText(lines, box) === text,
@@ -5347,9 +5346,12 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
   openEditModal(render) {
     const initial = { text: render.text, title: boxTitle(render.fenceInfo) };
     new CopyBoxTextModal(this.app, "Copy Box \u3092\u7DE8\u96C6", initial, (draft) => {
+      let info = "";
       void this.editBox(render, (lines, box) => {
-        const info = draft.title.trim() !== initial.title ? setFenceTitle(box.match[3], draft.title) : box.match[3];
+        info = draft.title.trim() !== boxTitle(box.match[3]) ? setFenceTitle(box.match[3], draft.title) : box.match[3];
         replaceBoxText(lines, box, draft.text, info);
+      }).then((saved) => {
+        if (saved) render.updateFenceOptions(info);
       });
     }).open();
   }
@@ -5447,16 +5449,22 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     const path = view.state.field(import_obsidian.editorInfoField, false)?.file?.path;
     if (!path) return;
     const doc = view.state.doc;
+    let lines = null;
+    let boxes = null;
     for (const box of this.rendered) {
       if (box.sourcePath !== path || !view.contentDOM.contains(box.containerEl)) continue;
       const widget = box.containerEl.closest(".cm-embed-block");
       if (!widget) continue;
       const lineNumber = doc.lineAt(view.posAtDOM(widget)).number + box.relativeLine;
-      if (lineNumber > doc.lines) continue;
-      const sourceLine = doc.line(lineNumber);
-      const opening = FENCE_START.exec(sourceLine.text);
-      if (!opening) continue;
-      box.updateFenceOptions(opening[3]);
+      const opening = lineNumber <= doc.lines ? FENCE_START.exec(doc.line(lineNumber).text) : null;
+      if (opening) {
+        box.updateFenceOptions(opening[3]);
+        continue;
+      }
+      lines ?? (lines = doc.toString().split("\n"));
+      boxes ?? (boxes = sourceBoxes(lines));
+      const found = findSourceBox(lines, lineNumber - 1, box.text, boxes);
+      if (found) box.updateFenceOptions(found.match[3]);
     }
   }
   async insertClipboard(editor) {
