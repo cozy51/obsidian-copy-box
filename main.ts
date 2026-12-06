@@ -932,10 +932,12 @@ class CopyBoxRender extends MarkdownRenderChild {
 
     // Long text shows only its first lines until the box is expanded.
     // Offer the toggle above and below the text, so a long box needs no scrolling to fold.
-    const top = this.box.createEl("button", { cls: "copy-box-expand copy-box-expand-top", attr: { type: "button" } });
-    this.content = this.box.createDiv({ cls: "copy-box-text" });
+    // The body holds the text below the header, so the accent line can stay beside it.
+    const body = this.box.createDiv({ cls: "copy-box-body" });
+    const top = body.createEl("button", { cls: "copy-box-expand copy-box-expand-top", attr: { type: "button" } });
+    this.content = body.createDiv({ cls: "copy-box-text" });
     this.content.textContent = this.text;
-    const bottom = this.box.createEl("button", { cls: "copy-box-expand", attr: { type: "button" } });
+    const bottom = body.createEl("button", { cls: "copy-box-expand", attr: { type: "button" } });
     this.expandButtons = [top, bottom];
     for (const button of this.expandButtons) {
       button.hidden = true;

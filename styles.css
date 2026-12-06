@@ -106,8 +106,29 @@
   pointer-events: none;
 }
 
-.copy-box.copy-box-accent.copy-box-accent-gradient::before {
+.copy-box.copy-box-accent.copy-box-accent-gradient::before,
+.copy-box.copy-box-accent.copy-box-accent-gradient.copy-box-titled > .copy-box-body::before {
   background: linear-gradient(to bottom, var(--copy-box-effective-accent), var(--copy-box-effective-accent-end));
+}
+
+/* With a title, the line runs beside the body only, not up into the header. */
+.copy-box.copy-box-accent.copy-box-titled::before {
+  content: none;
+}
+
+.copy-box.copy-box-accent.copy-box-titled > .copy-box-body {
+  position: relative;
+}
+
+.copy-box.copy-box-accent.copy-box-titled > .copy-box-body::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(6px - var(--copy-box-padding, 12px) - var(--copy-box-accent-width, 3px) - 4px);
+  inline-size: var(--copy-box-accent-width, 3px);
+  border-radius: 999px;
+  background: var(--copy-box-effective-accent);
+  pointer-events: none;
 }
 
 .copy-box.copy-box-shadow-weak {
@@ -219,7 +240,7 @@
   mask-image: linear-gradient(to bottom, #000 calc(100% - 2lh), transparent);
 }
 
-.copy-box > button.copy-box-expand {
+.copy-box-body > button.copy-box-expand {
   display: block;
   margin-block-start: 4px;
   padding: 0;
@@ -232,15 +253,15 @@
   cursor: pointer;
 }
 
-.copy-box > button.copy-box-expand.copy-box-expand-top {
+.copy-box-body > button.copy-box-expand.copy-box-expand-top {
   margin-block: 0 4px;
 }
 
-.copy-box > button.copy-box-expand:hover {
+.copy-box-body > button.copy-box-expand:hover {
   text-decoration: underline;
 }
 
-.copy-box > button.copy-box-expand[hidden] {
+.copy-box-body > button.copy-box-expand[hidden] {
   display: none;
 }
 
