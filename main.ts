@@ -706,8 +706,8 @@ function looseText(text: string): string {
 // Find the box that reading view rendered, even if lines above it have changed since.
 // The expected line can be stale, so a box there wins only at the closest match level:
 // exact text first, then text that differs only in whitespace.
-function findSourceBox(lines: string[], expectedLine: number, text: string): SourceBox | null {
-  const boxes = sourceBoxes(lines);
+function findSourceBox(lines: string[], expectedLine: number, text: string,
+  boxes = sourceBoxes(lines)): SourceBox | null {
   // Reading view found a box on this line, so trust it even if CommonMark parsers differ.
   const expected = boxes.find(box => box.opening === expectedLine) ?? fenceFromLine(lines, expectedLine);
   for (const same of [(box: SourceBox) => boxText(lines, box) === text,
@@ -1327,10 +1327,15 @@ export default class CopyBoxPlugin extends Plugin {
   openEditModal(render: CopyBoxRender): void {
     const initial = { text: render.text, title: boxTitle(render.fenceInfo) };
     new CopyBoxTextModal(this.app, "Copy Box を編集", initial, draft => {
+      let info = "";
       void this.editBox(render, (lines, box) => {
-        // Leave the opening fence as it is unless the title changed.
-        const info = draft.title.trim() !== initial.title ? setFenceTitle(box.match[3], draft.title) : box.match[3];
+        // Compare with the title in the note, not the one the box last showed: that can be stale.
+        // Leave the opening fence as it is unless the title differs.
+        info = draft.title.trim() !== boxTitle(box.match[3]) ? setFenceTitle(box.match[3], draft.title) : box.match[3];
         replaceBoxText(lines, box, draft.text, info);
+      }).then(saved => {
+        // Show the saved title now, even if the view keeps this box instead of drawing it again.
+        if (saved) render.updateFenceOptions(info);
       });
     }).open();
   }
@@ -1439,16 +1444,23 @@ export default class CopyBoxPlugin extends Plugin {
     if (!path) return;
     // CodeMirror can keep a widget when the payload stays the same.
     const doc = view.state.doc;
+    let lines: string[] | null = null;
+    let boxes: SourceBox[] | null = null;
     for (const box of this.rendered) {
       if (box.sourcePath !== path || !view.contentDOM.contains(box.containerEl)) continue;
       const widget = box.containerEl.closest<HTMLElement>(".cm-embed-block");
       if (!widget) continue;
       const lineNumber = doc.lineAt(view.posAtDOM(widget)).number + box.relativeLine;
-      if (lineNumber > doc.lines) continue;
-      const sourceLine = doc.line(lineNumber);
-      const opening = FENCE_START.exec(sourceLine.text);
-      if (!opening) continue;
-      box.updateFenceOptions(opening[3]);
+      const opening = lineNumber <= doc.lines ? FENCE_START.exec(doc.line(lineNumber).text) : null;
+      if (opening) {
+        box.updateFenceOptions(opening[3]);
+        continue;
+      }
+      // The widget can start on another line than its fence: find the box by its text instead.
+      lines ??= doc.toString().split("\n");
+      boxes ??= sourceBoxes(lines);
+      const found = findSourceBox(lines, lineNumber - 1, box.text, boxes);
+      if (found) box.updateFenceOptions(found.match[3]);
     }
   }
 
