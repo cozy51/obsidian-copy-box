@@ -4970,8 +4970,9 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     this.box = this.containerEl.createDiv({ cls: "copy-box" });
     this.box.style.setProperty("--copy-box-indent-level", String(indentLevel(this.info)));
     this.box.createDiv({ cls: "copy-box-control-spacer", attr: { "aria-hidden": "true" } });
-    this.title = this.box.createDiv({ cls: "copy-box-title" });
-    const controls = this.box.createDiv({ cls: "copy-box-controls" });
+    const header = this.box.createDiv({ cls: "copy-box-header" });
+    this.title = header.createDiv({ cls: "copy-box-title" });
+    const controls = header.createDiv({ cls: "copy-box-controls" });
     const editable = this.live || this.sourceLine !== void 0;
     const control = (cls, icon, label) => {
       const button = controls.createEl("button", { cls: "copy-box-button " + cls, attr: { type: "button" } });
@@ -4999,10 +5000,11 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
       this.registerDomEvent(this.box, "contextmenu", showMenu);
     }
     this.box.style.setProperty("--copy-box-control-count", String(controls.childElementCount));
-    const top = this.box.createEl("button", { cls: "copy-box-expand copy-box-expand-top", attr: { type: "button" } });
-    this.content = this.box.createDiv({ cls: "copy-box-text" });
+    const body = this.box.createDiv({ cls: "copy-box-body" });
+    const top = body.createEl("button", { cls: "copy-box-expand copy-box-expand-top", attr: { type: "button" } });
+    this.content = body.createDiv({ cls: "copy-box-text" });
     this.content.textContent = this.text;
-    const bottom = this.box.createEl("button", { cls: "copy-box-expand", attr: { type: "button" } });
+    const bottom = body.createEl("button", { cls: "copy-box-expand", attr: { type: "button" } });
     this.expandButtons = [top, bottom];
     for (const button of this.expandButtons) {
       button.hidden = true;
@@ -5073,6 +5075,7 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     const title = boxTitle(this.info);
     this.title.textContent = title;
     this.title.hidden = !title;
+    this.box.classList.toggle("copy-box-titled", !!title);
   }
   applySettings() {
     applyBoxStyle(this.box, this.plugin.settings);
