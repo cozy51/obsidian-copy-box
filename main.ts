@@ -895,10 +895,13 @@ class CopyBoxRender extends MarkdownRenderChild {
     this.box.style.setProperty("--copy-box-indent-level", String(indentLevel(this.info)));
     // Only the lines beside the controls wrap early; the rest use the full width.
     this.box.createDiv({ cls: "copy-box-control-spacer", attr: { "aria-hidden": "true" } });
-    this.title = this.box.createDiv({ cls: "copy-box-title" });
+    // A titled box shows the title and the controls in a header row.
+    // Without a title the header takes no space and the controls float in the corner.
+    const header = this.box.createDiv({ cls: "copy-box-header" });
+    this.title = header.createDiv({ cls: "copy-box-title" });
 
     // Controls from left to right: edit, copy, more. Only boxes from a note can change it.
-    const controls = this.box.createDiv({ cls: "copy-box-controls" });
+    const controls = header.createDiv({ cls: "copy-box-controls" });
     const editable = this.live || this.sourceLine !== undefined;
     const control = (cls: string, icon: string, label: string) => {
       const button = controls.createEl("button", { cls: "copy-box-button " + cls, attr: { type: "button" } });
@@ -1013,6 +1016,7 @@ class CopyBoxRender extends MarkdownRenderChild {
     const title = boxTitle(this.info);
     this.title.textContent = title;
     this.title.hidden = !title;
+    this.box.classList.toggle("copy-box-titled", !!title);
   }
 
   applySettings(): void {
