@@ -47,6 +47,8 @@ interface CopyBoxSettings {
   clickToCopy: boolean;
   // Splits a line into parts that copy one by one. Empty turns it off.
   separator: string;
+  // Shows bold, inline code, list items and headings; copies the text as written.
+  markdown: boolean;
   collapseLines: number;
   gradient: boolean;
   gradientStart: string;
@@ -76,6 +78,7 @@ const DEFAULTS: CopyBoxSettings = {
   iconOnHover: false,
   clickToCopy: false,
   separator: "||",
+  markdown: true,
   collapseLines: 20,
   gradient: true,
   gradientStart: "",
@@ -272,6 +275,43 @@ function joinParts(text: string, separator: string): string {
   const pattern = separatorPattern(separator);
   if (!pattern || !text.includes(separator)) return text;
   return text.split("\n").map(line => splitParts(line, pattern).join("")).join("\n");
+}
+
+// ---- A small part of Markdown, for display only ----
+// Only **bold**, `code`, list items and headings. Backslashes, single * and _ stay as written,
+// so paths and part numbers look the same as they copy.
+
+const MARKDOWN_HINT = /\*\*|`|^[ \t]*(?:[-+*][ \t]|#{1,6}[ \t])/m;
+const MARKDOWN_INLINE = /`([^`\n]+)`|\*\*(?![\s*])(.+?)(?<![\s*])\*\*/g;
+
+function renderMarkdownInline(parent: HTMLElement, text: string): void {
+  let last = 0;
+  for (const match of text.matchAll(MARKDOWN_INLINE)) {
+    if (match.index > last) parent.appendText(text.slice(last, match.index));
+    if (match[1] !== undefined) parent.createEl("code", { cls: "copy-box-md-code", text: match[1] });
+    else renderMarkdownInline(parent.createEl("strong"), match[2]);
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parent.appendText(text.slice(last));
+}
+
+function renderMarkdownLine(parent: HTMLElement, line: string): void {
+  const heading = /^#{1,6}[ \t]+(.*)$/.exec(line);
+  if (heading) {
+    renderMarkdownInline(parent.createDiv({ cls: "copy-box-line copy-box-md-heading" }), heading[1]);
+    return;
+  }
+  const item = /^([ \t]*)[-+*][ \t]+(.*)$/.exec(line);
+  if (item) {
+    // Wrapped lines of an item start under its text, not under the bullet.
+    const row = parent.createDiv({ cls: "copy-box-line copy-box-md-item" });
+    const indent = item[1].replace(/\t/g, "    ").length;
+    row.style.setProperty("--copy-box-md-indent", indent + "ch");
+    row.createSpan({ cls: "copy-box-md-bullet", text: "•", attr: { "aria-hidden": "true" } });
+    renderMarkdownInline(row, item[2]);
+    return;
+  }
+  renderMarkdownInline(parent.createDiv({ cls: "copy-box-line" }), line);
 }
 
 function indentLevel(info: string): number {
@@ -917,7 +957,7 @@ class CopyBoxRender extends MarkdownRenderChild {
   private expandButtons: HTMLButtonElement[] = [];
   private expanded = false;
   private copiedTimer = 0;
-  private renderedSeparator: string | null = null;
+  private renderedKey: string | null = null;
 
   constructor(
     containerEl: HTMLElement,
@@ -1084,12 +1124,14 @@ class CopyBoxRender extends MarkdownRenderChild {
 
   // Lines with the separator show each part as a button that copies only that part.
   private renderText(): void {
-    const separator = this.plugin.settings.separator;
-    if (this.renderedSeparator === separator) return;
-    this.renderedSeparator = separator;
-    const pattern = separatorPattern(separator);
+    const { separator, markdown: markdownSetting } = this.plugin.settings;
+    const key = separator + "\n" + markdownSetting;
+    if (this.renderedKey === key) return;
+    this.renderedKey = key;
+    const pattern = this.text.includes(separator) ? separatorPattern(separator) : null;
+    const markdown = markdownSetting && MARKDOWN_HINT.test(this.text);
     this.content.empty();
-    if (!pattern || !this.text.includes(separator)) {
+    if (!pattern && !markdown) {
       this.content.textContent = this.text;
       return;
     }
@@ -1097,11 +1139,12 @@ class CopyBoxRender extends MarkdownRenderChild {
     // Other lines stay together as plain text between those rows.
     let plain: string[] = [];
     const flushPlain = () => {
-      if (plain.length) this.content.createDiv({ cls: "copy-box-plain", text: plain.join("\n") });
+      if (markdown) for (const line of plain) renderMarkdownLine(this.content, line);
+      else if (plain.length) this.content.createDiv({ cls: "copy-box-plain", text: plain.join("\n") });
       plain = [];
     };
     for (const line of this.text.split("\n")) {
-      const parts = splitParts(line, pattern).filter(part => part);
+      const parts = pattern ? splitParts(line, pattern).filter(part => part) : [];
       if (parts.length < 2) {
         plain.push(line);
         continue;
@@ -1719,6 +1762,11 @@ class CopyBoxSettingTab extends PluginSettingTab {
         "コピーボタンでは区切り記号（前後の空白を含む）を除いた全体をコピーします。空欄で分割しません。")
       .addText(input => input.setPlaceholder("分割しない").setValue(this.plugin.settings.separator)
         .onChange(value => this.plugin.updateSetting("separator", value.trim())));
+    new Setting(containerEl).setName("Markdown の一部を表示に反映")
+      .setDesc("**太字**、`コード`、行頭の「- 」の箇条書き、「# 」の見出しを表示に反映します。" +
+        "\\ や単独の * _ はそのまま表示します。コピーする内容は書いたとおりのテキストです。")
+      .addToggle(toggle => toggle.setValue(this.plugin.settings.markdown)
+        .onChange(value => this.plugin.updateSetting("markdown", value)));
     new Setting(containerEl).setName("長いボックスを折りたたむ行数")
       .setDesc("この行数を超えるボックスは先頭だけを表示し、「すべて表示」で展開します。0 で折りたたみません。")
       .addSlider(slider =>
