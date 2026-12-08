@@ -4300,6 +4300,7 @@ var DEFAULTS = {
   iconOnHover: false,
   clickToCopy: false,
   separator: "||",
+  markdown: true,
   collapseLines: 20,
   gradient: true,
   gradientStart: "",
@@ -4478,6 +4479,35 @@ function joinParts(text, separator) {
   const pattern = separatorPattern(separator);
   if (!pattern || !text.includes(separator)) return text;
   return text.split("\n").map((line) => splitParts(line, pattern).join("")).join("\n");
+}
+var MARKDOWN_HINT = /\*\*|`|^[ \t]*(?:[-+*][ \t]|#{1,6}[ \t])/m;
+var MARKDOWN_INLINE = /`([^`\n]+)`|\*\*(?![\s*])(.+?)(?<![\s*])\*\*/g;
+function renderMarkdownInline(parent, text) {
+  let last = 0;
+  for (const match of text.matchAll(MARKDOWN_INLINE)) {
+    if (match.index > last) parent.appendText(text.slice(last, match.index));
+    if (match[1] !== void 0) parent.createEl("code", { cls: "copy-box-md-code", text: match[1] });
+    else renderMarkdownInline(parent.createEl("strong"), match[2]);
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parent.appendText(text.slice(last));
+}
+function renderMarkdownLine(parent, line) {
+  const heading2 = /^#{1,6}[ \t]+(.*)$/.exec(line);
+  if (heading2) {
+    renderMarkdownInline(parent.createDiv({ cls: "copy-box-line copy-box-md-heading" }), heading2[1]);
+    return;
+  }
+  const item = /^([ \t]*)[-+*][ \t]+(.*)$/.exec(line);
+  if (item) {
+    const row = parent.createDiv({ cls: "copy-box-line copy-box-md-item" });
+    const indent = item[1].replace(/\t/g, "    ").length;
+    row.style.setProperty("--copy-box-md-indent", indent + "ch");
+    row.createSpan({ cls: "copy-box-md-bullet", text: "\u2022", attr: { "aria-hidden": "true" } });
+    renderMarkdownInline(row, item[2]);
+    return;
+  }
+  renderMarkdownInline(parent.createDiv({ cls: "copy-box-line" }), line);
 }
 function indentLevel(info) {
   return Math.min(MAX_INDENT, Number(INDENT_ATTRIBUTE.exec(fenceAttributes(info))?.[2] ?? OMITTED_INDENT));
@@ -4996,7 +5026,7 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     this.expandButtons = [];
     this.expanded = false;
     this.copiedTimer = 0;
-    this.renderedSeparator = null;
+    this.renderedKey = null;
   }
   onload() {
     this.box = this.containerEl.createDiv({ cls: "copy-box" });
@@ -5128,22 +5158,25 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
   }
   // Lines with the separator show each part as a button that copies only that part.
   renderText() {
-    const separator = this.plugin.settings.separator;
-    if (this.renderedSeparator === separator) return;
-    this.renderedSeparator = separator;
-    const pattern = separatorPattern(separator);
+    const { separator, markdown: markdownSetting } = this.plugin.settings;
+    const key = separator + "\n" + markdownSetting;
+    if (this.renderedKey === key) return;
+    this.renderedKey = key;
+    const pattern = this.text.includes(separator) ? separatorPattern(separator) : null;
+    const markdown = markdownSetting && MARKDOWN_HINT.test(this.text);
     this.content.empty();
-    if (!pattern || !this.text.includes(separator)) {
+    if (!pattern && !markdown) {
       this.content.textContent = this.text;
       return;
     }
     let plain = [];
     const flushPlain = () => {
-      if (plain.length) this.content.createDiv({ cls: "copy-box-plain", text: plain.join("\n") });
+      if (markdown) for (const line of plain) renderMarkdownLine(this.content, line);
+      else if (plain.length) this.content.createDiv({ cls: "copy-box-plain", text: plain.join("\n") });
       plain = [];
     };
     for (const line of this.text.split("\n")) {
-      const parts = splitParts(line, pattern).filter((part) => part);
+      const parts = pattern ? splitParts(line, pattern).filter((part) => part) : [];
       if (parts.length < 2) {
         plain.push(line);
         continue;
@@ -5651,6 +5684,7 @@ var CopyBoxSettingTab = class extends import_obsidian.PluginSettingTab {
     new import_obsidian.Setting(containerEl).setName("\u30B3\u30D4\u30FC\u30A2\u30A4\u30B3\u30F3").addDropdown((dropdown) => dropdown.addOption("always", "\u5E38\u306B\u8868\u793A").addOption("hover", "\u30DE\u30A6\u30B9\u30DB\u30D0\u30FC\u6642\u306B\u8868\u793A").setValue(this.plugin.settings.iconOnHover ? "hover" : "always").onChange((value) => this.plugin.updateSetting("iconOnHover", value === "hover")));
     new import_obsidian.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5168\u4F53\u3092\u30AF\u30EA\u30C3\u30AF\u3057\u3066\u30B3\u30D4\u30FC").addToggle((toggle) => toggle.setValue(this.plugin.settings.clickToCopy).onChange((value) => this.plugin.updateSetting("clickToCopy", value)));
     new import_obsidian.Setting(containerEl).setName("\u5206\u5272\u30B3\u30D4\u30FC\u306E\u533A\u5207\u308A\u8A18\u53F7").setDesc("\u672C\u6587\u306E\u884C\u3092\u3053\u306E\u8A18\u53F7\u3067\u533A\u5207\u308B\u3068\u3001\u533A\u5207\u3063\u305F\u90E8\u5206\u3054\u3068\u306B\u30AF\u30EA\u30C3\u30AF\u3067\u30B3\u30D4\u30FC\u3067\u304D\u307E\u3059\u3002\u30B3\u30D4\u30FC\u30DC\u30BF\u30F3\u3067\u306F\u533A\u5207\u308A\u8A18\u53F7\uFF08\u524D\u5F8C\u306E\u7A7A\u767D\u3092\u542B\u3080\uFF09\u3092\u9664\u3044\u305F\u5168\u4F53\u3092\u30B3\u30D4\u30FC\u3057\u307E\u3059\u3002\u7A7A\u6B04\u3067\u5206\u5272\u3057\u307E\u305B\u3093\u3002").addText((input) => input.setPlaceholder("\u5206\u5272\u3057\u306A\u3044").setValue(this.plugin.settings.separator).onChange((value) => this.plugin.updateSetting("separator", value.trim())));
+    new import_obsidian.Setting(containerEl).setName("Markdown \u306E\u4E00\u90E8\u3092\u8868\u793A\u306B\u53CD\u6620").setDesc("**\u592A\u5B57**\u3001`\u30B3\u30FC\u30C9`\u3001\u884C\u982D\u306E\u300C- \u300D\u306E\u7B87\u6761\u66F8\u304D\u3001\u300C# \u300D\u306E\u898B\u51FA\u3057\u3092\u8868\u793A\u306B\u53CD\u6620\u3057\u307E\u3059\u3002\\ \u3084\u5358\u72EC\u306E * _ \u306F\u305D\u306E\u307E\u307E\u8868\u793A\u3057\u307E\u3059\u3002\u30B3\u30D4\u30FC\u3059\u308B\u5185\u5BB9\u306F\u66F8\u3044\u305F\u3068\u304A\u308A\u306E\u30C6\u30AD\u30B9\u30C8\u3067\u3059\u3002").addToggle((toggle) => toggle.setValue(this.plugin.settings.markdown).onChange((value) => this.plugin.updateSetting("markdown", value)));
     new import_obsidian.Setting(containerEl).setName("\u9577\u3044\u30DC\u30C3\u30AF\u30B9\u3092\u6298\u308A\u305F\u305F\u3080\u884C\u6570").setDesc("\u3053\u306E\u884C\u6570\u3092\u8D85\u3048\u308B\u30DC\u30C3\u30AF\u30B9\u306F\u5148\u982D\u3060\u3051\u3092\u8868\u793A\u3057\u3001\u300C\u3059\u3079\u3066\u8868\u793A\u300D\u3067\u5C55\u958B\u3057\u307E\u3059\u30020 \u3067\u6298\u308A\u305F\u305F\u307F\u307E\u305B\u3093\u3002").addSlider((slider) => slider.setLimits(0, 100, 1).setValue(this.plugin.settings.collapseLines).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("collapseLines", value)));
   }
   addColorSetting(key, name2, description = "\u8272\u898B\u672C\u3092\u30AF\u30EA\u30C3\u30AF\u3057\u3066\u8272\u3092\u9078\u3073\u307E\u3059\u3002") {

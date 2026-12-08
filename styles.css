@@ -232,6 +232,35 @@
   user-select: text;
 }
 
+/* A small part of Markdown, shown line by line. */
+.copy-box-line {
+  min-block-size: 1lh;
+}
+
+.copy-box-md-heading {
+  font-weight: var(--font-bold, 700);
+}
+
+.copy-box-md-item {
+  padding-inline-start: calc(var(--copy-box-md-indent, 0ch) + 1.2em);
+  text-indent: -1.2em;
+}
+
+.copy-box-md-bullet {
+  display: inline-block;
+  inline-size: 1.2em;
+  text-indent: 0;
+  color: var(--text-muted);
+}
+
+.copy-box-text code.copy-box-md-code {
+  padding: 0.1em 0.3em;
+  border-radius: var(--radius-s, 4px);
+  background-color: var(--background-modifier-hover);
+  font-family: var(--font-monospace);
+  font-size: 0.9em;
+}
+
 /* Parts split by the separator: each one sits on its own row and copies on its own. */
 .copy-box-plain {
   min-block-size: 1lh;
