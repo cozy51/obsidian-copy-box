@@ -383,8 +383,16 @@
 
 
 .copy-box-editor-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-block: 8px 4px;
   color: var(--text-normal);
+}
+
+.copy-box-editor-label > button.copy-box-insert-separator {
+  font-size: var(--font-ui-small, 0.9em);
 }
 
 input.copy-box-title-input {

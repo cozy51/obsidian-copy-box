@@ -827,7 +827,7 @@ class CopyBoxTextModal extends Modal {
   private draft: BoxDraft;
 
   constructor(app: App, private readonly heading: string, initial: BoxDraft,
-    private readonly onSubmit: (draft: BoxDraft) => void) {
+    private readonly onSubmit: (draft: BoxDraft) => void, private readonly separator = "") {
     super(app);
     this.draft = { ...initial };
   }
@@ -841,8 +841,19 @@ class CopyBoxTextModal extends Modal {
           .onChange(value => { this.draft.title = value; });
         input.inputEl.addClass("copy-box-title-input");
       });
-    this.contentEl.createDiv({ cls: "copy-box-editor-label", text: "本文" });
+    const label = this.contentEl.createDiv({ cls: "copy-box-editor-label" });
+    label.createSpan({ text: "本文" });
     this.textarea = this.contentEl.createEl("textarea", { cls: "copy-box-editor" });
+    if (this.separator) {
+      // Puts the separator at the cursor, so it need not be remembered or typed.
+      const insert = label.createEl("button", {
+        cls: "copy-box-insert-separator", text: "区切り記号 " + this.separator + " を挿入",
+        attr: { type: "button" },
+      });
+      setTooltip(insert, "カーソル位置に区切り記号を入れます。区切った部分ごとにクリックでコピーできます。");
+      insert.addEventListener("mousedown", event => event.preventDefault());
+      insert.addEventListener("click", () => this.insertSeparator());
+    }
     this.textarea.value = this.draft.text;
     this.textarea.rows = Math.min(12, Math.max(3, this.draft.text.split("\n").length + 1));
     this.textarea.spellcheck = false;
@@ -855,6 +866,15 @@ class CopyBoxTextModal extends Modal {
       .addButton(button => button.setButtonText("キャンセル").onClick(() => this.close()))
       .addButton(button => button.setButtonText("保存").setCta().onClick(() => this.submit()));
     window.setTimeout(() => this.textarea.focus());
+  }
+
+  private insertSeparator(): void {
+    const textarea = this.textarea;
+    textarea.focus();
+    // insertText keeps the change in the textarea's undo history.
+    if (!textarea.ownerDocument.execCommand("insertText", false, this.separator)) {
+      textarea.setRangeText(this.separator, textarea.selectionStart, textarea.selectionEnd, "end");
+    }
   }
 
   private submit(): void {
@@ -1419,14 +1439,14 @@ export default class CopyBoxPlugin extends Plugin {
         // Show the saved title now, even if the view keeps this box instead of drawing it again.
         if (saved) render.updateFenceOptions(info);
       });
-    }).open();
+    }, this.settings.separator).open();
   }
 
   private openAddModal(onSubmit: (draft: BoxDraft) => void): void {
     new CopyBoxTextModal(this.app, "Copy Box を追加", { text: "", title: "" }, draft => {
       if (!draft.text.trim()) return;
       onSubmit(draft);
-    }).open();
+    }, this.settings.separator).open();
   }
 
   // Change the source of a rendered box: in the editor for Live Preview, in the file for reading view.

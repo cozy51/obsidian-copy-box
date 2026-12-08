@@ -4911,10 +4911,11 @@ function replaceChangedText(editor, before, after) {
   );
 }
 var CopyBoxTextModal = class extends import_obsidian.Modal {
-  constructor(app, heading2, initial, onSubmit) {
+  constructor(app, heading2, initial, onSubmit, separator = "") {
     super(app);
     this.heading = heading2;
     this.onSubmit = onSubmit;
+    this.separator = separator;
     this.draft = { ...initial };
   }
   onOpen() {
@@ -4925,8 +4926,19 @@ var CopyBoxTextModal = class extends import_obsidian.Modal {
       });
       input.inputEl.addClass("copy-box-title-input");
     });
-    this.contentEl.createDiv({ cls: "copy-box-editor-label", text: "\u672C\u6587" });
+    const label = this.contentEl.createDiv({ cls: "copy-box-editor-label" });
+    label.createSpan({ text: "\u672C\u6587" });
     this.textarea = this.contentEl.createEl("textarea", { cls: "copy-box-editor" });
+    if (this.separator) {
+      const insert = label.createEl("button", {
+        cls: "copy-box-insert-separator",
+        text: "\u533A\u5207\u308A\u8A18\u53F7 " + this.separator + " \u3092\u633F\u5165",
+        attr: { type: "button" }
+      });
+      (0, import_obsidian.setTooltip)(insert, "\u30AB\u30FC\u30BD\u30EB\u4F4D\u7F6E\u306B\u533A\u5207\u308A\u8A18\u53F7\u3092\u5165\u308C\u307E\u3059\u3002\u533A\u5207\u3063\u305F\u90E8\u5206\u3054\u3068\u306B\u30AF\u30EA\u30C3\u30AF\u3067\u30B3\u30D4\u30FC\u3067\u304D\u307E\u3059\u3002");
+      insert.addEventListener("mousedown", (event) => event.preventDefault());
+      insert.addEventListener("click", () => this.insertSeparator());
+    }
     this.textarea.value = this.draft.text;
     this.textarea.rows = Math.min(12, Math.max(3, this.draft.text.split("\n").length + 1));
     this.textarea.spellcheck = false;
@@ -4936,6 +4948,13 @@ var CopyBoxTextModal = class extends import_obsidian.Modal {
     });
     new import_obsidian.Setting(this.contentEl).setDesc("Ctrl/Cmd + Enter \u3067\u4FDD\u5B58").addButton((button) => button.setButtonText("\u30AD\u30E3\u30F3\u30BB\u30EB").onClick(() => this.close())).addButton((button) => button.setButtonText("\u4FDD\u5B58").setCta().onClick(() => this.submit()));
     window.setTimeout(() => this.textarea.focus());
+  }
+  insertSeparator() {
+    const textarea = this.textarea;
+    textarea.focus();
+    if (!textarea.ownerDocument.execCommand("insertText", false, this.separator)) {
+      textarea.setRangeText(this.separator, textarea.selectionStart, textarea.selectionEnd, "end");
+    }
   }
   submit() {
     this.close();
@@ -5424,13 +5443,13 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       }).then((saved) => {
         if (saved) render.updateFenceOptions(info);
       });
-    }).open();
+    }, this.settings.separator).open();
   }
   openAddModal(onSubmit) {
     new CopyBoxTextModal(this.app, "Copy Box \u3092\u8FFD\u52A0", { text: "", title: "" }, (draft) => {
       if (!draft.text.trim()) return;
       onSubmit(draft);
-    }).open();
+    }, this.settings.separator).open();
   }
   // Change the source of a rendered box: in the editor for Live Preview, in the file for reading view.
   async editBox(render, edit) {
