@@ -1100,17 +1100,24 @@ class CopyBoxRender extends MarkdownRenderChild {
       this.content.textContent = this.text;
       return;
     }
-    this.text.split("\n").forEach((line, index) => {
-      if (index > 0) this.content.appendText("\n");
-      const parts = splitParts(line, pattern);
-      if (parts.length === 1) {
-        this.content.appendText(line);
-        return;
+    // A split line shows its parts on rows of their own with a line between them.
+    // Other lines stay together as plain text between those rows.
+    let plain: string[] = [];
+    const flushPlain = () => {
+      if (plain.length) this.content.createDiv({ cls: "copy-box-plain", text: plain.join("\n") });
+      plain = [];
+    };
+    for (const line of this.text.split("\n")) {
+      const parts = splitParts(line, pattern).filter(part => part);
+      if (parts.length < 2) {
+        plain.push(line);
+        continue;
       }
+      flushPlain();
+      const group = this.content.createDiv({ cls: "copy-box-parts" });
       parts.forEach((part, partIndex) => {
-        if (partIndex > 0) this.content.createSpan({ cls: "copy-box-separator", attr: { "aria-hidden": "true" } });
-        if (!part) return;
-        const segment = this.content.createSpan({
+        if (partIndex > 0) group.createDiv({ cls: "copy-box-separator", attr: { "aria-hidden": "true" } });
+        const segment = group.createDiv({
           cls: "copy-box-part", text: part,
           attr: { role: "button", tabindex: "0", "aria-label": "この部分をコピー: " + part },
         });
@@ -1127,7 +1134,8 @@ class CopyBoxRender extends MarkdownRenderChild {
           void this.copyPart(segment, part);
         });
       });
-    });
+    }
+    flushPlain();
   }
 
   // A drag that selects text inside the box is not a click to copy.

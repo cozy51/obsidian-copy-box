@@ -5144,17 +5144,22 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
       this.content.textContent = this.text;
       return;
     }
-    this.text.split("\n").forEach((line, index) => {
-      if (index > 0) this.content.appendText("\n");
-      const parts = splitParts(line, pattern);
-      if (parts.length === 1) {
-        this.content.appendText(line);
-        return;
+    let plain = [];
+    const flushPlain = () => {
+      if (plain.length) this.content.createDiv({ cls: "copy-box-plain", text: plain.join("\n") });
+      plain = [];
+    };
+    for (const line of this.text.split("\n")) {
+      const parts = splitParts(line, pattern).filter((part) => part);
+      if (parts.length < 2) {
+        plain.push(line);
+        continue;
       }
+      flushPlain();
+      const group = this.content.createDiv({ cls: "copy-box-parts" });
       parts.forEach((part, partIndex) => {
-        if (partIndex > 0) this.content.createSpan({ cls: "copy-box-separator", attr: { "aria-hidden": "true" } });
-        if (!part) return;
-        const segment = this.content.createSpan({
+        if (partIndex > 0) group.createDiv({ cls: "copy-box-separator", attr: { "aria-hidden": "true" } });
+        const segment = group.createDiv({
           cls: "copy-box-part",
           text: part,
           attr: { role: "button", tabindex: "0", "aria-label": "\u3053\u306E\u90E8\u5206\u3092\u30B3\u30D4\u30FC: " + part }
@@ -5172,7 +5177,8 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
           void this.copyPart(segment, part);
         });
       });
-    });
+    }
+    flushPlain();
   }
   // A drag that selects text inside the box is not a click to copy.
   selectingText() {
