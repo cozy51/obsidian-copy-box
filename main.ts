@@ -45,6 +45,8 @@ interface CopyBoxSettings {
   defaultIndent: number;
   iconOnHover: boolean;
   clickToCopy: boolean;
+  // Splits a line into parts that copy one by one. Empty turns it off.
+  separator: string;
   collapseLines: number;
   gradient: boolean;
   gradientStart: string;
@@ -73,6 +75,7 @@ const DEFAULTS: CopyBoxSettings = {
   defaultIndent: 1,
   iconOnHover: false,
   clickToCopy: false,
+  separator: "||",
   collapseLines: 20,
   gradient: true,
   gradientStart: "",
@@ -250,6 +253,25 @@ function restoreLineEndings(text: string, info: string): string {
   let index = 0;
   const endings = ["\n", "\r\n", "\r"];
   return text.replace(/\n/g, () => endings[Number(eol[index++])]);
+}
+
+// ---- Parts split by the separator ----
+// "folder\\||file.xlsx" shows two parts that copy one by one; the whole copy drops the separator.
+// Spaces and tabs around the separator are left out of both.
+
+function separatorPattern(separator: string): RegExp | null {
+  if (!separator) return null;
+  return new RegExp("[ \\t]*" + separator.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "[ \\t]*");
+}
+
+function splitParts(line: string, pattern: RegExp | null): string[] {
+  return pattern ? line.split(pattern) : [line];
+}
+
+function joinParts(text: string, separator: string): string {
+  const pattern = separatorPattern(separator);
+  if (!pattern || !text.includes(separator)) return text;
+  return text.split("\n").map(line => splitParts(line, pattern).join("")).join("\n");
 }
 
 function indentLevel(info: string): number {
@@ -875,6 +897,7 @@ class CopyBoxRender extends MarkdownRenderChild {
   private expandButtons: HTMLButtonElement[] = [];
   private expanded = false;
   private copiedTimer = 0;
+  private renderedSeparator: string | null = null;
 
   constructor(
     containerEl: HTMLElement,
@@ -936,7 +959,6 @@ class CopyBoxRender extends MarkdownRenderChild {
     const body = this.box.createDiv({ cls: "copy-box-body" });
     const top = body.createEl("button", { cls: "copy-box-expand copy-box-expand-top", attr: { type: "button" } });
     this.content = body.createDiv({ cls: "copy-box-text" });
-    this.content.textContent = this.text;
     const bottom = body.createEl("button", { cls: "copy-box-expand", attr: { type: "button" } });
     this.expandButtons = [top, bottom];
     for (const button of this.expandButtons) {
@@ -961,11 +983,7 @@ class CopyBoxRender extends MarkdownRenderChild {
       void this.copy();
     });
     this.registerDomEvent(this.box, "click", () => {
-      if (!this.plugin.settings.clickToCopy) return;
-      const selection = this.box.ownerDocument.getSelection();
-      if (selection && !selection.isCollapsed &&
-          ((selection.anchorNode && this.box.contains(selection.anchorNode)) ||
-           (selection.focusNode && this.box.contains(selection.focusNode)))) return;
+      if (!this.plugin.settings.clickToCopy || this.selectingText()) return;
       void this.copy();
     });
 
@@ -1023,6 +1041,7 @@ class CopyBoxRender extends MarkdownRenderChild {
 
   applySettings(): void {
     applyBoxStyle(this.box, this.plugin.settings);
+    this.renderText();
     this.updateTitle();
     this.updateCollapse();
   }
@@ -1050,6 +1069,69 @@ class CopyBoxRender extends MarkdownRenderChild {
     }
   }
 
+  // Lines with the separator show each part as a button that copies only that part.
+  private renderText(): void {
+    const separator = this.plugin.settings.separator;
+    if (this.renderedSeparator === separator) return;
+    this.renderedSeparator = separator;
+    const pattern = separatorPattern(separator);
+    this.content.empty();
+    if (!pattern || !this.text.includes(separator)) {
+      this.content.textContent = this.text;
+      return;
+    }
+    this.text.split("\n").forEach((line, index) => {
+      if (index > 0) this.content.appendText("\n");
+      const parts = splitParts(line, pattern);
+      if (parts.length === 1) {
+        this.content.appendText(line);
+        return;
+      }
+      parts.forEach((part, partIndex) => {
+        if (partIndex > 0) this.content.createSpan({ cls: "copy-box-separator", attr: { "aria-hidden": "true" } });
+        if (!part) return;
+        const segment = this.content.createSpan({
+          cls: "copy-box-part", text: part,
+          attr: { role: "button", tabindex: "0", "aria-label": "この部分をコピー: " + part },
+        });
+        setTooltip(segment, "この部分をコピー");
+        this.registerDomEvent(segment, "click", event => {
+          event.stopPropagation();
+          if (this.selectingText()) return;
+          void this.copyPart(segment, part);
+        });
+        this.registerDomEvent(segment, "keydown", event => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          event.stopPropagation();
+          void this.copyPart(segment, part);
+        });
+      });
+    });
+  }
+
+  // A drag that selects text inside the box is not a click to copy.
+  private selectingText(): boolean {
+    const selection = this.box.ownerDocument.getSelection();
+    return !!selection && !selection.isCollapsed &&
+      ((!!selection.anchorNode && this.box.contains(selection.anchorNode)) ||
+       (!!selection.focusNode && this.box.contains(selection.focusNode)));
+  }
+
+  private async copyPart(segment: HTMLElement, part: string): Promise<void> {
+    try {
+      const clipboard = this.box.ownerDocument.defaultView?.navigator.clipboard;
+      if (!clipboard) throw new Error("Clipboard unavailable");
+      await clipboard.writeText(part);
+      segment.removeClass("copy-box-part-copied");
+      void segment.offsetWidth;
+      segment.addClass("copy-box-part-copied");
+      new Notice("コピーしました: " + part);
+    } catch {
+      new Notice("コピーできませんでした。クリップボードへのアクセスを確認してください。");
+    }
+  }
+
   // Show a check mark on the copy button for a moment.
   private showCopied(): void {
     const view = this.box.ownerDocument.defaultView;
@@ -1070,7 +1152,7 @@ class CopyBoxRender extends MarkdownRenderChild {
     try {
       const clipboard = this.box.ownerDocument.defaultView?.navigator.clipboard;
       if (!clipboard) throw new Error("Clipboard unavailable");
-      await clipboard.writeText(restoreLineEndings(this.text, this.info));
+      await clipboard.writeText(restoreLineEndings(joinParts(this.text, this.plugin.settings.separator), this.info));
       this.showCopied();
       new Notice("コピーしました");
     } catch {
@@ -1493,7 +1575,7 @@ export default class CopyBoxPlugin extends Plugin {
   }
 }
 
-const PREVIEW_TEXT = "\\\\server\\shared\\製造\\item_A*01\nhttps://example.com/parts/item_A\n品番 AB-1234_5  （コピー時は元の空白・記号を保持します）";
+const PREVIEW_TEXT = "\\\\server\\shared\\製造\\||item_A*01.xlsx\nhttps://example.com/parts/item_A\n品番 AB-1234_5  （コピー時は元の空白・記号を保持します）";
 
 class CopyBoxSettingTab extends PluginSettingTab {
   private preview?: CopyBoxRender;
@@ -1611,6 +1693,11 @@ class CopyBoxSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName("ボックス全体をクリックしてコピー").addToggle(toggle =>
       toggle.setValue(this.plugin.settings.clickToCopy)
         .onChange(value => this.plugin.updateSetting("clickToCopy", value)));
+    new Setting(containerEl).setName("分割コピーの区切り記号")
+      .setDesc("本文の行をこの記号で区切ると、区切った部分ごとにクリックでコピーできます。" +
+        "コピーボタンでは区切り記号（前後の空白を含む）を除いた全体をコピーします。空欄で分割しません。")
+      .addText(input => input.setPlaceholder("分割しない").setValue(this.plugin.settings.separator)
+        .onChange(value => this.plugin.updateSetting("separator", value.trim())));
     new Setting(containerEl).setName("長いボックスを折りたたむ行数")
       .setDesc("この行数を超えるボックスは先頭だけを表示し、「すべて表示」で展開します。0 で折りたたみません。")
       .addSlider(slider =>

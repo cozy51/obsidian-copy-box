@@ -232,6 +232,45 @@
   user-select: text;
 }
 
+/* Parts split by the separator: each one copies on its own. */
+.copy-box-part {
+  border-radius: var(--radius-s, 4px);
+  cursor: pointer;
+  text-decoration: underline dotted color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 0.2em;
+  transition: background-color 0.15s ease;
+}
+
+.copy-box-part:hover,
+.copy-box-part:focus-visible {
+  background-color: var(--background-modifier-hover);
+  outline: none;
+}
+
+.copy-box-part.copy-box-part-copied {
+  animation: copy-box-part-copied 1.2s ease-out;
+}
+
+@keyframes copy-box-part-copied {
+  from { background-color: color-mix(in srgb, var(--interactive-accent) 35%, transparent); }
+  to { background-color: transparent; }
+}
+
+.copy-box-separator {
+  display: inline-block;
+  inline-size: 0;
+  block-size: 1em;
+  margin-inline: 0.4em;
+  border-inline-start: 1px solid var(--text-faint);
+  vertical-align: -0.12em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copy-box-part.copy-box-part-copied {
+    animation: none;
+  }
+}
+
 .copy-box-text.copy-box-collapsed {
   max-block-size: calc(var(--copy-box-collapse-lines, 20) * 1lh);
   /* clip, unlike hidden, lets the first line wrap around the control spacer. */
