@@ -943,7 +943,7 @@ class CopyBoxRender extends MarkdownRenderChild {
     const header = this.box.createDiv({ cls: "copy-box-header" });
     this.title = header.createDiv({ cls: "copy-box-title" });
 
-    // Controls from left to right: edit, copy, more. Only boxes from a note can change it.
+    // Controls from left to right: copy, more. Editing is in the more menu, away from copy. Only boxes from a note can change it.
     const controls = header.createDiv({ cls: "copy-box-controls" });
     const editable = this.live || this.sourceLine !== undefined;
     const control = (cls: string, icon: string, label: string) => {
@@ -953,13 +953,6 @@ class CopyBoxRender extends MarkdownRenderChild {
       setTooltip(button, label);
       return button;
     };
-    if (editable) {
-      const edit = control("copy-box-edit-button", "pencil", "タイトルと本文を編集");
-      this.registerDomEvent(edit, "click", event => {
-        event.stopPropagation();
-        this.plugin.openEditModal(this);
-      });
-    }
     this.button = control("copy-box-copy-button", "copy", "テキストをコピー");
     if (editable) {
       const more = control("copy-box-menu-button", "more-horizontal", "ボックスの操作");
