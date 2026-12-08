@@ -5013,13 +5013,6 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
       (0, import_obsidian.setTooltip)(button, label);
       return button;
     };
-    if (editable) {
-      const edit = control("copy-box-edit-button", "pencil", "\u30BF\u30A4\u30C8\u30EB\u3068\u672C\u6587\u3092\u7DE8\u96C6");
-      this.registerDomEvent(edit, "click", (event) => {
-        event.stopPropagation();
-        this.plugin.openEditModal(this);
-      });
-    }
     this.button = control("copy-box-copy-button", "copy", "\u30C6\u30AD\u30B9\u30C8\u3092\u30B3\u30D4\u30FC");
     if (editable) {
       const more = control("copy-box-menu-button", "more-horizontal", "\u30DC\u30C3\u30AF\u30B9\u306E\u64CD\u4F5C");
