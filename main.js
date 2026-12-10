@@ -4322,12 +4322,6 @@ var CLEARED_COLORS = {
   accentColor: "",
   accentEndColor: ""
 };
-var PALETTE_NAMES = {
-  "classic": "Classic\uFF08\u30C6\u30FC\u30DE\u306E\u8272\uFF09",
-  "modern-blue": "Modern Blue\uFF08\u8584\u3044\u30D6\u30EB\u30FC\uFF09",
-  "modern-purple": "Modern Purple\uFF08\u8584\u3044\u9752\u7D2B\uFF09",
-  "minimal": "Minimal\uFF08\u30C6\u30FC\u30DE\u306E\u5358\u8272\u30FB\u8584\u3044\u67A0\u7DDA\u8272\uFF09"
-};
 var PRESETS = {
   "classic": {
     name: "Classic\uFF08\u5F93\u6765\u306E\u30C7\u30B6\u30A4\u30F3\uFF09",
@@ -4539,8 +4533,29 @@ function setFenceTitle(info, title) {
   const attributes = editFenceAttributes(info, (rest) => rest.replace(TITLE_DISPLAY, "")).replace(TITLE_ATTRIBUTE, "");
   return attributes.replace(/[ \t]*$/, (trailing) => titleOptions(title) + trailing);
 }
+var PRESET_ATTRIBUTE = /([ \t]+)preset=(\S*)(?=[ \t]|$)/;
+function isPalette(value) {
+  return Object.prototype.hasOwnProperty.call(PRESETS, value);
+}
+function boxPreset(info) {
+  const value = PRESET_ATTRIBUTE.exec(fenceAttributes(info))?.[2] ?? "";
+  return isPalette(value) ? value : "";
+}
+function presetOption(preset) {
+  return isPalette(preset) ? " preset=" + preset : "";
+}
+function setFencePreset(info, preset) {
+  return editFenceAttributes(info, (attributes) => {
+    const rest = attributes.replace(new RegExp(PRESET_ATTRIBUTE.source, "g"), "");
+    return preset ? appendFenceOption(rest, "preset=" + preset) : rest;
+  });
+}
+function boxSettings(settings, info) {
+  const preset = boxPreset(info);
+  return preset ? { ...settings, ...PRESETS[preset].settings, ...CLEARED_COLORS, palette: preset } : settings;
+}
 function fenceOptions(markdown) {
-  if (!markdown.includes("indent=") && !markdown.includes("eol=") && !markdown.includes("title")) return "";
+  if (!markdown.includes("indent=") && !markdown.includes("eol=") && !markdown.includes("title") && !markdown.includes("preset=")) return "";
   return markdown.split(LINE_ENDING).flatMap((line) => {
     const opening = FENCE_START.exec(line);
     return opening ? [opening[3]] : [];
@@ -4915,7 +4930,7 @@ function deleteBox(lines, box) {
 function boxLines(draft, indent, level, exclude) {
   const { text } = draft;
   const fence = fenceFor(text, "`", 3);
-  const options = " indent=" + level + (exclude ? " exclude" : "") + titleOptions(draft.title);
+  const options = " indent=" + level + (exclude ? " exclude" : "") + presetOption(draft.preset) + titleOptions(draft.title);
   return [indent + fence + "copybox" + options, ...text.split("\n").map((line) => indent + line), indent + fence];
 }
 function insertBoxAfter(lines, line, text, level, exclude) {
@@ -4961,6 +4976,13 @@ var CopyBoxTextModal = class extends import_obsidian.Modal {
         this.draft.title = value;
       });
       input.inputEl.addClass("copy-box-title-input");
+    });
+    new import_obsidian.Setting(this.contentEl).setName("\u30C7\u30B6\u30A4\u30F3").setDesc("\u3053\u306E\u30DC\u30C3\u30AF\u30B9\u3060\u3051\u306B\u4F7F\u3046\u30D7\u30EA\u30BB\u30C3\u30C8\u3067\u3059\u3002\u300C\u5171\u901A\u8A2D\u5B9A\u300D\u306A\u3089\u8A2D\u5B9A\u753B\u9762\u306E\u30C7\u30B6\u30A4\u30F3\u306B\u5F93\u3044\u307E\u3059\u3002").addDropdown((dropdown) => {
+      dropdown.addOption("", "\u5171\u901A\u8A2D\u5B9A\uFF08\u6307\u5B9A\u306A\u3057\uFF09");
+      for (const [key, preset] of Object.entries(PRESETS)) dropdown.addOption(key, preset.name);
+      dropdown.setValue(this.draft.preset).onChange((value) => {
+        this.draft.preset = value;
+      });
     });
     const label = this.contentEl.createDiv({ cls: "copy-box-editor-label" });
     label.createSpan({ text: "\u672C\u6587" });
@@ -5127,6 +5149,7 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     if (info === this.info) return;
     this.info = info;
     this.box.style.setProperty("--copy-box-indent-level", String(indentLevel(info)));
+    applyBoxStyle(this.box, boxSettings(this.plugin.settings, info));
     this.updateTitle();
   }
   updateTitle() {
@@ -5136,7 +5159,7 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     this.box.classList.toggle("copy-box-titled", !!title);
   }
   applySettings() {
-    applyBoxStyle(this.box, this.plugin.settings);
+    applyBoxStyle(this.box, boxSettings(this.plugin.settings, this.info));
     this.renderText();
     this.updateTitle();
     this.updateCollapse();
@@ -5444,16 +5467,6 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     }
     this.saveSettings();
   }
-  // Choosing a color set replaces the color overrides with that palette's colors.
-  // Any set other than the preset's own makes the preset Custom.
-  applyPalette(palette) {
-    Object.assign(this.settings, CLEARED_COLORS, { palette });
-    if (this.settings.preset !== "custom" && this.settings.preset !== palette) {
-      this.settings.preset = "custom";
-      this.onPresetChange?.();
-    }
-    this.saveSettings();
-  }
   saveSettings() {
     for (const box of this.rendered) box.applySettings();
     const snapshot = { ...this.settings };
@@ -5482,11 +5495,12 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     })).showAtMouseEvent(event);
   }
   openEditModal(render) {
-    const initial = { text: render.text, title: boxTitle(render.fenceInfo) };
+    const initial = { text: render.text, title: boxTitle(render.fenceInfo), preset: boxPreset(render.fenceInfo) };
     new CopyBoxTextModal(this.app, "Copy Box \u3092\u7DE8\u96C6", initial, (draft) => {
       let info = "";
       void this.editBox(render, (lines, box) => {
         info = draft.title.trim() !== boxTitle(box.match[3]) ? setFenceTitle(box.match[3], draft.title) : box.match[3];
+        if (draft.preset !== boxPreset(info)) info = setFencePreset(info, draft.preset);
         replaceBoxText(lines, box, draft.text, info);
       }).then((saved) => {
         if (saved) render.updateFenceOptions(info);
@@ -5494,7 +5508,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     }, this.settings.separator).open();
   }
   openAddModal(onSubmit) {
-    new CopyBoxTextModal(this.app, "Copy Box \u3092\u8FFD\u52A0", { text: "", title: "" }, (draft) => {
+    new CopyBoxTextModal(this.app, "Copy Box \u3092\u8FFD\u52A0", { text: "", title: "", preset: "" }, (draft) => {
       if (!draft.text.trim()) return;
       onSubmit(draft);
     }, this.settings.separator).open();
@@ -5663,13 +5677,6 @@ var CopyBoxSettingTab = class extends import_obsidian.PluginSettingTab {
         if (value !== "custom") this.display();
       });
       this.plugin.onPresetChange = () => dropdown.setValue(this.plugin.settings.preset);
-    });
-    new import_obsidian.Setting(containerEl).setName("\u8272\u30BB\u30C3\u30C8").setDesc("\u65E2\u5B9A\u306F\u30D7\u30EA\u30BB\u30C3\u30C8\u306E\u8272\u3067\u3059\u3002\u5225\u306E\u8272\u30BB\u30C3\u30C8\u3092\u9078\u3076\u3068\u3001\u80CC\u666F\u30FB\u30A2\u30AF\u30BB\u30F3\u30C8\u30E9\u30A4\u30F3\u30FB\u67A0\u7DDA\u306A\u3069\u306E\u8272\u3060\u3051\u3092\u305D\u306E\u8272\u30BB\u30C3\u30C8\u306B\u7F6E\u304D\u63DB\u3048\u307E\u3059\uFF08\u5F62\u3084\u5F71\u306F\u5909\u308F\u308A\u307E\u305B\u3093\uFF09\u3002\u30D7\u30EA\u30BB\u30C3\u30C8\u3068\u7570\u306A\u308B\u8272\u30BB\u30C3\u30C8\u306B\u3059\u308B\u3068 Custom \u306B\u306A\u308A\u307E\u3059\u3002").addDropdown((dropdown) => {
-      for (const [key, name2] of Object.entries(PALETTE_NAMES)) dropdown.addOption(key, name2);
-      dropdown.setValue(this.plugin.settings.palette).onChange((value) => {
-        this.plugin.applyPalette(value);
-        this.display();
-      });
     });
     new import_obsidian.Setting(containerEl).setName("\u80CC\u666F").setHeading();
     new import_obsidian.Setting(containerEl).setName("\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3\u80CC\u666F").addToggle((toggle) => toggle.setValue(this.plugin.settings.gradient).onChange((value) => this.plugin.updateSetting("gradient", value)));

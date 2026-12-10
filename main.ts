@@ -102,14 +102,6 @@ const CLEARED_COLORS = {
   accentEndColor: "",
 } satisfies Partial<CopyBoxSettings>;
 
-// Names for the color set setting, which picks a palette apart from the preset.
-const PALETTE_NAMES: Record<Palette, string> = {
-  "classic": "Classic（テーマの色）",
-  "modern-blue": "Modern Blue（薄いブルー）",
-  "modern-purple": "Modern Purple（薄い青紫）",
-  "minimal": "Minimal（テーマの単色・薄い枠線色）",
-};
-
 const PRESETS: Record<Palette, { name: string; settings: Partial<CopyBoxSettings> }> = {
   "classic": {
     name: "Classic（従来のデザイン）",
@@ -336,6 +328,8 @@ const TITLE_DISPLAY = /(?:^|[ \t]+)(show|hide)-title(?=[ \t]|$)/g;
 interface BoxDraft {
   text: string;
   title: string;
+  // A preset key, or empty to follow the design settings.
+  preset: string;
 }
 
 // The other options, without the title text that could contain words like indent=.
@@ -365,8 +359,40 @@ function setFenceTitle(info: string, title: string): string {
   return attributes.replace(/[ \t]*$/, trailing => titleOptions(title) + trailing);
 }
 
+// ---- A design preset for one box: preset=modern-blue ----
+// A box without it follows the design settings.
+
+const PRESET_ATTRIBUTE = /([ \t]+)preset=(\S*)(?=[ \t]|$)/;
+
+function isPalette(value: string): value is Palette {
+  return Object.prototype.hasOwnProperty.call(PRESETS, value);
+}
+
+function boxPreset(info: string): Palette | "" {
+  const value = PRESET_ATTRIBUTE.exec(fenceAttributes(info))?.[2] ?? "";
+  return isPalette(value) ? value : "";
+}
+
+function presetOption(preset: string): string {
+  return isPalette(preset) ? " preset=" + preset : "";
+}
+
+function setFencePreset(info: string, preset: string): string {
+  return editFenceAttributes(info, attributes => {
+    const rest = attributes.replace(new RegExp(PRESET_ATTRIBUTE.source, "g"), "");
+    return preset ? appendFenceOption(rest, "preset=" + preset) : rest;
+  });
+}
+
+// The design settings with a box's own preset in place of the design part.
+function boxSettings(settings: CopyBoxSettings, info: string): CopyBoxSettings {
+  const preset = boxPreset(info);
+  return preset ? { ...settings, ...PRESETS[preset].settings, ...CLEARED_COLORS, palette: preset } : settings;
+}
+
 function fenceOptions(markdown: string): string {
-  if (!markdown.includes("indent=") && !markdown.includes("eol=") && !markdown.includes("title")) return "";
+  if (!markdown.includes("indent=") && !markdown.includes("eol=") && !markdown.includes("title") &&
+    !markdown.includes("preset=")) return "";
   return markdown.split(LINE_ENDING).flatMap(line => {
     const opening = FENCE_START.exec(line);
     return opening ? [opening[3]] : [];
@@ -832,7 +858,8 @@ function setOpeningInfo(lines: string[], box: SourceBox, info: string): void {
 function boxLines(draft: BoxDraft, indent: string, level: number, exclude: boolean): string[] {
   const { text } = draft;
   const fence = fenceFor(text, "`", 3);
-  const options = " indent=" + level + (exclude ? " exclude" : "") + titleOptions(draft.title);
+  const options = " indent=" + level + (exclude ? " exclude" : "") + presetOption(draft.preset) +
+    titleOptions(draft.title);
   return [indent + fence + "copybox" + options, ...text.split("\n").map(line => indent + line), indent + fence];
 }
 
@@ -888,6 +915,13 @@ class CopyBoxTextModal extends Modal {
         input.setPlaceholder("なし").setValue(this.draft.title)
           .onChange(value => { this.draft.title = value; });
         input.inputEl.addClass("copy-box-title-input");
+      });
+    new Setting(this.contentEl).setName("デザイン")
+      .setDesc("このボックスだけに使うプリセットです。「共通設定」なら設定画面のデザインに従います。")
+      .addDropdown(dropdown => {
+        dropdown.addOption("", "共通設定（指定なし）");
+        for (const [key, preset] of Object.entries(PRESETS)) dropdown.addOption(key, preset.name);
+        dropdown.setValue(this.draft.preset).onChange(value => { this.draft.preset = value; });
       });
     const label = this.contentEl.createDiv({ cls: "copy-box-editor-label" });
     label.createSpan({ text: "本文" });
@@ -1090,6 +1124,7 @@ class CopyBoxRender extends MarkdownRenderChild {
     if (info === this.info) return;
     this.info = info;
     this.box.style.setProperty("--copy-box-indent-level", String(indentLevel(info)));
+    applyBoxStyle(this.box, boxSettings(this.plugin.settings, info));
     this.updateTitle();
   }
 
@@ -1101,7 +1136,7 @@ class CopyBoxRender extends MarkdownRenderChild {
   }
 
   applySettings(): void {
-    applyBoxStyle(this.box, this.plugin.settings);
+    applyBoxStyle(this.box, boxSettings(this.plugin.settings, this.info));
     this.renderText();
     this.updateTitle();
     this.updateCollapse();
@@ -1441,17 +1476,6 @@ export default class CopyBoxPlugin extends Plugin {
     this.saveSettings();
   }
 
-  // Choosing a color set replaces the color overrides with that palette's colors.
-  // Any set other than the preset's own makes the preset Custom.
-  applyPalette(palette: Palette): void {
-    Object.assign(this.settings, CLEARED_COLORS, { palette });
-    if (this.settings.preset !== "custom" && this.settings.preset !== palette) {
-      this.settings.preset = "custom";
-      this.onPresetChange?.();
-    }
-    this.saveSettings();
-  }
-
   private saveSettings(): void {
     for (const box of this.rendered) box.applySettings();
     const snapshot = { ...this.settings };
@@ -1490,13 +1514,14 @@ export default class CopyBoxPlugin extends Plugin {
   }
 
   openEditModal(render: CopyBoxRender): void {
-    const initial = { text: render.text, title: boxTitle(render.fenceInfo) };
+    const initial = { text: render.text, title: boxTitle(render.fenceInfo), preset: boxPreset(render.fenceInfo) };
     new CopyBoxTextModal(this.app, "Copy Box を編集", initial, draft => {
       let info = "";
       void this.editBox(render, (lines, box) => {
         // Compare with the title in the note, not the one the box last showed: that can be stale.
         // Leave the opening fence as it is unless the title differs.
         info = draft.title.trim() !== boxTitle(box.match[3]) ? setFenceTitle(box.match[3], draft.title) : box.match[3];
+        if (draft.preset !== boxPreset(info)) info = setFencePreset(info, draft.preset);
         replaceBoxText(lines, box, draft.text, info);
       }).then(saved => {
         // Show the saved title now, even if the view keeps this box instead of drawing it again.
@@ -1506,7 +1531,7 @@ export default class CopyBoxPlugin extends Plugin {
   }
 
   private openAddModal(onSubmit: (draft: BoxDraft) => void): void {
-    new CopyBoxTextModal(this.app, "Copy Box を追加", { text: "", title: "" }, draft => {
+    new CopyBoxTextModal(this.app, "Copy Box を追加", { text: "", title: "", preset: "" }, draft => {
       if (!draft.text.trim()) return;
       onSubmit(draft);
     }, this.settings.separator).open();
@@ -1702,17 +1727,6 @@ class CopyBoxSettingTab extends PluginSettingTab {
           if (value !== "custom") this.display();
         });
         this.plugin.onPresetChange = () => dropdown.setValue(this.plugin.settings.preset);
-      });
-    new Setting(containerEl).setName("色セット")
-      .setDesc("既定はプリセットの色です。別の色セットを選ぶと、背景・アクセントライン・枠線などの色だけを" +
-        "その色セットに置き換えます（形や影は変わりません）。プリセットと異なる色セットにすると Custom になります。")
-      .addDropdown(dropdown => {
-        for (const [key, name] of Object.entries(PALETTE_NAMES)) dropdown.addOption(key, name);
-        dropdown.setValue(this.plugin.settings.palette).onChange(value => {
-          this.plugin.applyPalette(value as Palette);
-          // Refresh the color swatches with the new palette.
-          this.display();
-        });
       });
 
     new Setting(containerEl).setName("背景").setHeading();
