@@ -4962,11 +4962,11 @@ function replaceChangedText(editor, before, after) {
   );
 }
 var CopyBoxTextModal = class extends import_obsidian.Modal {
-  constructor(app, heading2, initial, onSubmit, separator = "") {
+  constructor(app, heading2, initial, onSubmit, settings) {
     super(app);
     this.heading = heading2;
     this.onSubmit = onSubmit;
-    this.separator = separator;
+    this.settings = settings;
     this.draft = { ...initial };
   }
   onOpen() {
@@ -4977,20 +4977,15 @@ var CopyBoxTextModal = class extends import_obsidian.Modal {
       });
       input.inputEl.addClass("copy-box-title-input");
     });
-    new import_obsidian.Setting(this.contentEl).setName("\u30C7\u30B6\u30A4\u30F3").setDesc("\u3053\u306E\u30DC\u30C3\u30AF\u30B9\u3060\u3051\u306B\u4F7F\u3046\u30D7\u30EA\u30BB\u30C3\u30C8\u3067\u3059\u3002\u300C\u5171\u901A\u8A2D\u5B9A\u300D\u306A\u3089\u8A2D\u5B9A\u753B\u9762\u306E\u30C7\u30B6\u30A4\u30F3\u306B\u5F93\u3044\u307E\u3059\u3002").addDropdown((dropdown) => {
-      dropdown.addOption("", "\u5171\u901A\u8A2D\u5B9A\uFF08\u6307\u5B9A\u306A\u3057\uFF09");
-      for (const [key, preset] of Object.entries(PRESETS)) dropdown.addOption(key, preset.name);
-      dropdown.setValue(this.draft.preset).onChange((value) => {
-        this.draft.preset = value;
-      });
-    });
+    this.addPresetPicker();
     const label = this.contentEl.createDiv({ cls: "copy-box-editor-label" });
     label.createSpan({ text: "\u672C\u6587" });
     this.textarea = this.contentEl.createEl("textarea", { cls: "copy-box-editor" });
-    if (this.separator) {
+    const separator = this.settings.separator;
+    if (separator) {
       const insert = label.createEl("button", {
         cls: "copy-box-insert-separator",
-        text: "\u533A\u5207\u308A\u8A18\u53F7 " + this.separator + " \u3092\u633F\u5165",
+        text: "\u533A\u5207\u308A\u8A18\u53F7 " + separator + " \u3092\u633F\u5165",
         attr: { type: "button" }
       });
       (0, import_obsidian.setTooltip)(insert, "\u30AB\u30FC\u30BD\u30EB\u4F4D\u7F6E\u306B\u533A\u5207\u308A\u8A18\u53F7\u3092\u5165\u308C\u307E\u3059\u3002\u533A\u5207\u3063\u305F\u90E8\u5206\u3054\u3068\u306B\u30AF\u30EA\u30C3\u30AF\u3067\u30B3\u30D4\u30FC\u3067\u304D\u307E\u3059\u3002");
@@ -5007,11 +5002,55 @@ var CopyBoxTextModal = class extends import_obsidian.Modal {
     new import_obsidian.Setting(this.contentEl).setDesc("Ctrl/Cmd + Enter \u3067\u4FDD\u5B58").addButton((button) => button.setButtonText("\u30AD\u30E3\u30F3\u30BB\u30EB").onClick(() => this.close())).addButton((button) => button.setButtonText("\u4FDD\u5B58").setCta().onClick(() => this.submit()));
     window.setTimeout(() => this.textarea.focus());
   }
+  // Sample boxes in each design, chosen by click or arrow keys like radio buttons.
+  addPresetPicker() {
+    new import_obsidian.Setting(this.contentEl).setName("\u30C7\u30B6\u30A4\u30F3").setDesc("\u3053\u306E\u30DC\u30C3\u30AF\u30B9\u3060\u3051\u306B\u4F7F\u3046\u30D7\u30EA\u30BB\u30C3\u30C8\u3067\u3059\u3002\u300C\u5171\u901A\u8A2D\u5B9A\u300D\u306A\u3089\u8A2D\u5B9A\u753B\u9762\u306E\u30C7\u30B6\u30A4\u30F3\u306B\u5F93\u3044\u307E\u3059\u3002").settingEl.addClass("copy-box-preset-heading");
+    const group = this.contentEl.createDiv({
+      cls: "copy-box-preset-picker",
+      attr: { role: "radiogroup", "aria-label": "\u30C7\u30B6\u30A4\u30F3" }
+    });
+    const choices = [
+      { value: "", label: "\u5171\u901A\u8A2D\u5B9A" },
+      ...Object.entries(PRESETS).map(([value, preset]) => ({ value, label: preset.name.replace(/（.*$/, "") }))
+    ];
+    const options = choices.map((choice) => {
+      const option = group.createDiv({ cls: "copy-box-preset-option", attr: { role: "radio" } });
+      const sample = option.createDiv({ cls: "copy-box copy-box-preset-sample" });
+      applyBoxStyle(sample, boxSettings(this.settings, presetOption(choice.value)));
+      sample.createDiv({ text: "Aa \u30B3\u30D4\u30FC" });
+      option.createDiv({ cls: "copy-box-preset-label", text: choice.label });
+      return option;
+    });
+    const select = (index, focus = false) => {
+      this.draft.preset = choices[index].value;
+      options.forEach((option, i) => {
+        option.toggleClass("is-selected", i === index);
+        option.setAttribute("aria-checked", String(i === index));
+        option.tabIndex = i === index ? 0 : -1;
+      });
+      if (focus) options[index].focus();
+    };
+    options.forEach((option, index) => {
+      option.addEventListener("click", () => select(index));
+      option.addEventListener("keydown", (event) => {
+        const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+        if (step) {
+          event.preventDefault();
+          select((index + step + options.length) % options.length, true);
+        } else if (event.key === " ") {
+          event.preventDefault();
+          select(index);
+        }
+      });
+    });
+    select(Math.max(0, choices.findIndex((choice) => choice.value === this.draft.preset)));
+  }
   insertSeparator() {
     const textarea = this.textarea;
     textarea.focus();
-    if (!textarea.ownerDocument.execCommand("insertText", false, this.separator)) {
-      textarea.setRangeText(this.separator, textarea.selectionStart, textarea.selectionEnd, "end");
+    const separator = this.settings.separator;
+    if (!textarea.ownerDocument.execCommand("insertText", false, separator)) {
+      textarea.setRangeText(separator, textarea.selectionStart, textarea.selectionEnd, "end");
     }
   }
   submit() {
@@ -5505,13 +5544,13 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       }).then((saved) => {
         if (saved) render.updateFenceOptions(info);
       });
-    }, this.settings.separator).open();
+    }, this.settings).open();
   }
   openAddModal(onSubmit) {
     new CopyBoxTextModal(this.app, "Copy Box \u3092\u8FFD\u52A0", { text: "", title: "", preset: "" }, (draft) => {
       if (!draft.text.trim()) return;
       onSubmit(draft);
-    }, this.settings.separator).open();
+    }, this.settings).open();
   }
   // Change the source of a rendered box: in the editor for Live Preview, in the file for reading view.
   async editBox(render, edit) {

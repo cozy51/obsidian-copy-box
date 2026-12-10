@@ -902,7 +902,7 @@ class CopyBoxTextModal extends Modal {
   private draft: BoxDraft;
 
   constructor(app: App, private readonly heading: string, initial: BoxDraft,
-    private readonly onSubmit: (draft: BoxDraft) => void, private readonly separator = "") {
+    private readonly onSubmit: (draft: BoxDraft) => void, private readonly settings: CopyBoxSettings) {
     super(app);
     this.draft = { ...initial };
   }
@@ -916,20 +916,15 @@ class CopyBoxTextModal extends Modal {
           .onChange(value => { this.draft.title = value; });
         input.inputEl.addClass("copy-box-title-input");
       });
-    new Setting(this.contentEl).setName("デザイン")
-      .setDesc("このボックスだけに使うプリセットです。「共通設定」なら設定画面のデザインに従います。")
-      .addDropdown(dropdown => {
-        dropdown.addOption("", "共通設定（指定なし）");
-        for (const [key, preset] of Object.entries(PRESETS)) dropdown.addOption(key, preset.name);
-        dropdown.setValue(this.draft.preset).onChange(value => { this.draft.preset = value; });
-      });
+    this.addPresetPicker();
     const label = this.contentEl.createDiv({ cls: "copy-box-editor-label" });
     label.createSpan({ text: "本文" });
     this.textarea = this.contentEl.createEl("textarea", { cls: "copy-box-editor" });
-    if (this.separator) {
+    const separator = this.settings.separator;
+    if (separator) {
       // Puts the separator at the cursor, so it need not be remembered or typed.
       const insert = label.createEl("button", {
-        cls: "copy-box-insert-separator", text: "区切り記号 " + this.separator + " を挿入",
+        cls: "copy-box-insert-separator", text: "区切り記号 " + separator + " を挿入",
         attr: { type: "button" },
       });
       setTooltip(insert, "カーソル位置に区切り記号を入れます。区切った部分ごとにクリックでコピーできます。");
@@ -950,12 +945,59 @@ class CopyBoxTextModal extends Modal {
     window.setTimeout(() => this.textarea.focus());
   }
 
+  // Sample boxes in each design, chosen by click or arrow keys like radio buttons.
+  private addPresetPicker(): void {
+    new Setting(this.contentEl).setName("デザイン")
+      .setDesc("このボックスだけに使うプリセットです。「共通設定」なら設定画面のデザインに従います。")
+      .settingEl.addClass("copy-box-preset-heading");
+    const group = this.contentEl.createDiv({
+      cls: "copy-box-preset-picker", attr: { role: "radiogroup", "aria-label": "デザイン" },
+    });
+    const choices: { value: string; label: string }[] = [
+      { value: "", label: "共通設定" },
+      ...Object.entries(PRESETS).map(([value, preset]) => ({ value, label: preset.name.replace(/（.*$/, "") })),
+    ];
+    const options = choices.map(choice => {
+      const option = group.createDiv({ cls: "copy-box-preset-option", attr: { role: "radio" } });
+      const sample = option.createDiv({ cls: "copy-box copy-box-preset-sample" });
+      applyBoxStyle(sample, boxSettings(this.settings, presetOption(choice.value)));
+      sample.createDiv({ text: "Aa コピー" });
+      option.createDiv({ cls: "copy-box-preset-label", text: choice.label });
+      return option;
+    });
+    const select = (index: number, focus = false) => {
+      this.draft.preset = choices[index].value;
+      options.forEach((option, i) => {
+        option.toggleClass("is-selected", i === index);
+        option.setAttribute("aria-checked", String(i === index));
+        option.tabIndex = i === index ? 0 : -1;
+      });
+      if (focus) options[index].focus();
+    };
+    options.forEach((option, index) => {
+      option.addEventListener("click", () => select(index));
+      option.addEventListener("keydown", event => {
+        const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1
+          : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+        if (step) {
+          event.preventDefault();
+          select((index + step + options.length) % options.length, true);
+        } else if (event.key === " ") {
+          event.preventDefault();
+          select(index);
+        }
+      });
+    });
+    select(Math.max(0, choices.findIndex(choice => choice.value === this.draft.preset)));
+  }
+
   private insertSeparator(): void {
     const textarea = this.textarea;
     textarea.focus();
     // insertText keeps the change in the textarea's undo history.
-    if (!textarea.ownerDocument.execCommand("insertText", false, this.separator)) {
-      textarea.setRangeText(this.separator, textarea.selectionStart, textarea.selectionEnd, "end");
+    const separator = this.settings.separator;
+    if (!textarea.ownerDocument.execCommand("insertText", false, separator)) {
+      textarea.setRangeText(separator, textarea.selectionStart, textarea.selectionEnd, "end");
     }
   }
 
@@ -1527,14 +1569,14 @@ export default class CopyBoxPlugin extends Plugin {
         // Show the saved title now, even if the view keeps this box instead of drawing it again.
         if (saved) render.updateFenceOptions(info);
       });
-    }, this.settings.separator).open();
+    }, this.settings).open();
   }
 
   private openAddModal(onSubmit: (draft: BoxDraft) => void): void {
     new CopyBoxTextModal(this.app, "Copy Box を追加", { text: "", title: "", preset: "" }, draft => {
       if (!draft.text.trim()) return;
       onSubmit(draft);
-    }, this.settings.separator).open();
+    }, this.settings).open();
   }
 
   // Change the source of a rendered box: in the editor for Live Preview, in the file for reading view.
