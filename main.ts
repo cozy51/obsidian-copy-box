@@ -102,6 +102,14 @@ const CLEARED_COLORS = {
   accentEndColor: "",
 } satisfies Partial<CopyBoxSettings>;
 
+// Names for the color set setting, which picks a palette apart from the preset.
+const PALETTE_NAMES: Record<Palette, string> = {
+  "classic": "Classic（テーマの色）",
+  "modern-blue": "Modern Blue（薄いブルー）",
+  "modern-purple": "Modern Purple（薄い青紫）",
+  "minimal": "Minimal（テーマの単色・薄い枠線色）",
+};
+
 const PRESETS: Record<Palette, { name: string; settings: Partial<CopyBoxSettings> }> = {
   "classic": {
     name: "Classic（従来のデザイン）",
@@ -1433,6 +1441,17 @@ export default class CopyBoxPlugin extends Plugin {
     this.saveSettings();
   }
 
+  // Choosing a color set replaces the color overrides with that palette's colors.
+  // Any set other than the preset's own makes the preset Custom.
+  applyPalette(palette: Palette): void {
+    Object.assign(this.settings, CLEARED_COLORS, { palette });
+    if (this.settings.preset !== "custom" && this.settings.preset !== palette) {
+      this.settings.preset = "custom";
+      this.onPresetChange?.();
+    }
+    this.saveSettings();
+  }
+
   private saveSettings(): void {
     for (const box of this.rendered) box.applySettings();
     const snapshot = { ...this.settings };
@@ -1683,6 +1702,17 @@ class CopyBoxSettingTab extends PluginSettingTab {
           if (value !== "custom") this.display();
         });
         this.plugin.onPresetChange = () => dropdown.setValue(this.plugin.settings.preset);
+      });
+    new Setting(containerEl).setName("色セット")
+      .setDesc("既定はプリセットの色です。別の色セットを選ぶと、背景・アクセントライン・枠線などの色だけを" +
+        "その色セットに置き換えます（形や影は変わりません）。プリセットと異なる色セットにすると Custom になります。")
+      .addDropdown(dropdown => {
+        for (const [key, name] of Object.entries(PALETTE_NAMES)) dropdown.addOption(key, name);
+        dropdown.setValue(this.plugin.settings.palette).onChange(value => {
+          this.plugin.applyPalette(value as Palette);
+          // Refresh the color swatches with the new palette.
+          this.display();
+        });
       });
 
     new Setting(containerEl).setName("背景").setHeading();

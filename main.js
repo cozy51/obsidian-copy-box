@@ -4322,6 +4322,12 @@ var CLEARED_COLORS = {
   accentColor: "",
   accentEndColor: ""
 };
+var PALETTE_NAMES = {
+  "classic": "Classic\uFF08\u30C6\u30FC\u30DE\u306E\u8272\uFF09",
+  "modern-blue": "Modern Blue\uFF08\u8584\u3044\u30D6\u30EB\u30FC\uFF09",
+  "modern-purple": "Modern Purple\uFF08\u8584\u3044\u9752\u7D2B\uFF09",
+  "minimal": "Minimal\uFF08\u30C6\u30FC\u30DE\u306E\u5358\u8272\u30FB\u8584\u3044\u67A0\u7DDA\u8272\uFF09"
+};
 var PRESETS = {
   "classic": {
     name: "Classic\uFF08\u5F93\u6765\u306E\u30C7\u30B6\u30A4\u30F3\uFF09",
@@ -5438,6 +5444,16 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     }
     this.saveSettings();
   }
+  // Choosing a color set replaces the color overrides with that palette's colors.
+  // Any set other than the preset's own makes the preset Custom.
+  applyPalette(palette) {
+    Object.assign(this.settings, CLEARED_COLORS, { palette });
+    if (this.settings.preset !== "custom" && this.settings.preset !== palette) {
+      this.settings.preset = "custom";
+      this.onPresetChange?.();
+    }
+    this.saveSettings();
+  }
   saveSettings() {
     for (const box of this.rendered) box.applySettings();
     const snapshot = { ...this.settings };
@@ -5647,6 +5663,13 @@ var CopyBoxSettingTab = class extends import_obsidian.PluginSettingTab {
         if (value !== "custom") this.display();
       });
       this.plugin.onPresetChange = () => dropdown.setValue(this.plugin.settings.preset);
+    });
+    new import_obsidian.Setting(containerEl).setName("\u8272\u30BB\u30C3\u30C8").setDesc("\u65E2\u5B9A\u306F\u30D7\u30EA\u30BB\u30C3\u30C8\u306E\u8272\u3067\u3059\u3002\u5225\u306E\u8272\u30BB\u30C3\u30C8\u3092\u9078\u3076\u3068\u3001\u80CC\u666F\u30FB\u30A2\u30AF\u30BB\u30F3\u30C8\u30E9\u30A4\u30F3\u30FB\u67A0\u7DDA\u306A\u3069\u306E\u8272\u3060\u3051\u3092\u305D\u306E\u8272\u30BB\u30C3\u30C8\u306B\u7F6E\u304D\u63DB\u3048\u307E\u3059\uFF08\u5F62\u3084\u5F71\u306F\u5909\u308F\u308A\u307E\u305B\u3093\uFF09\u3002\u30D7\u30EA\u30BB\u30C3\u30C8\u3068\u7570\u306A\u308B\u8272\u30BB\u30C3\u30C8\u306B\u3059\u308B\u3068 Custom \u306B\u306A\u308A\u307E\u3059\u3002").addDropdown((dropdown) => {
+      for (const [key, name2] of Object.entries(PALETTE_NAMES)) dropdown.addOption(key, name2);
+      dropdown.setValue(this.plugin.settings.palette).onChange((value) => {
+        this.plugin.applyPalette(value);
+        this.display();
+      });
     });
     new import_obsidian.Setting(containerEl).setName("\u80CC\u666F").setHeading();
     new import_obsidian.Setting(containerEl).setName("\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3\u80CC\u666F").addToggle((toggle) => toggle.setValue(this.plugin.settings.gradient).onChange((value) => this.plugin.updateSetting("gradient", value)));
