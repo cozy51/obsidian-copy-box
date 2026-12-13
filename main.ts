@@ -1760,7 +1760,7 @@ class CopyBoxSettingTab extends PluginSettingTab {
     // A real box that follows every change, kept in view while the settings scroll.
     const previewHost = containerEl.createDiv({ cls: "copy-box-settings-preview" });
     previewHost.createDiv({ cls: "copy-box-settings-preview-label", text: "プレビュー" });
-    this.preview = new CopyBoxRender(previewHost.createDiv(), this.plugin, PREVIEW_TEXT, " indent=0", "", 0);
+    this.preview = new CopyBoxRender(previewHost.createDiv(), this.plugin, PREVIEW_TEXT, " indent=0" + titleOptions("📁 サンプルのタイトル"), "", 0);
     this.preview.load();
 
     new Setting(containerEl).setName("デザイン").setHeading();
