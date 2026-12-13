@@ -25,7 +25,7 @@ import {
   setTooltip,
 } from "obsidian";
 
-type DesignPreset = "classic" | "modern-blue" | "modern-purple" | "minimal" | "custom";
+type DesignPreset = "classic" | "modern-blue" | "modern-purple" | "dark-brown" | "minimal" | "custom";
 type Palette = Exclude<DesignPreset, "custom">;
 type ShadowLevel = "none" | "weak" | "medium" | "strong";
 
@@ -119,6 +119,13 @@ const PRESETS: Record<Palette, { name: string; settings: Partial<CopyBoxSettings
     settings: {
       gradient: true, gradientAngle: 135, accent: true, accentGradient: true, accentWidth: 3,
       shadow: "weak", border: false, radius: 10,
+    },
+  },
+  "dark-brown": {
+    name: "Dark Brown（暗めのブラウン基調）",
+    settings: {
+      gradient: true, gradientAngle: 135, accent: true, accentGradient: true, accentWidth: 3,
+      shadow: "medium", border: true, radius: 10,
     },
   },
   "minimal": {
@@ -1753,7 +1760,7 @@ class CopyBoxSettingTab extends PluginSettingTab {
     // A real box that follows every change, kept in view while the settings scroll.
     const previewHost = containerEl.createDiv({ cls: "copy-box-settings-preview" });
     previewHost.createDiv({ cls: "copy-box-settings-preview-label", text: "プレビュー" });
-    this.preview = new CopyBoxRender(previewHost.createDiv(), this.plugin, PREVIEW_TEXT, " indent=0", "", 0);
+    this.preview = new CopyBoxRender(previewHost.createDiv(), this.plugin, PREVIEW_TEXT, " indent=0" + titleOptions("📁 サンプルのタイトル"), "", 0);
     this.preview.load();
 
     new Setting(containerEl).setName("デザイン").setHeading();

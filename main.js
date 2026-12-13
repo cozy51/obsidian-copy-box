@@ -4353,6 +4353,19 @@ var PRESETS = {
       radius: 10
     }
   },
+  "dark-brown": {
+    name: "Dark Brown\uFF08\u6697\u3081\u306E\u30D6\u30E9\u30A6\u30F3\u57FA\u8ABF\uFF09",
+    settings: {
+      gradient: true,
+      gradientAngle: 135,
+      accent: true,
+      accentGradient: true,
+      accentWidth: 3,
+      shadow: "medium",
+      border: true,
+      radius: 10
+    }
+  },
   "minimal": {
     name: "Minimal\uFF08\u5358\u8272\u30FB\u7D30\u3044\u67A0\u7DDA\u30FB\u5F71\u306A\u3057\uFF09",
     settings: { gradient: false, accent: false, shadow: "none", border: true, radius: 6 }
@@ -5705,7 +5718,7 @@ var CopyBoxSettingTab = class extends import_obsidian.PluginSettingTab {
     containerEl.empty();
     const previewHost = containerEl.createDiv({ cls: "copy-box-settings-preview" });
     previewHost.createDiv({ cls: "copy-box-settings-preview-label", text: "\u30D7\u30EC\u30D3\u30E5\u30FC" });
-    this.preview = new CopyBoxRender(previewHost.createDiv(), this.plugin, PREVIEW_TEXT, " indent=0", "", 0);
+    this.preview = new CopyBoxRender(previewHost.createDiv(), this.plugin, PREVIEW_TEXT, " indent=0" + titleOptions("\u{1F4C1} \u30B5\u30F3\u30D7\u30EB\u306E\u30BF\u30A4\u30C8\u30EB"), "", 0);
     this.preview.load();
     new import_obsidian.Setting(containerEl).setName("\u30C7\u30B6\u30A4\u30F3").setHeading();
     new import_obsidian.Setting(containerEl).setName("\u30D7\u30EA\u30BB\u30C3\u30C8").setDesc("\u9078\u3076\u3068\u3001\u80CC\u666F\u30FB\u30A2\u30AF\u30BB\u30F3\u30C8\u30E9\u30A4\u30F3\u30FB\u5F71\u30FB\u67A0\u7DDA\u30FB\u89D2\u4E38\u3068\u5404\u8272\u3092\u30D7\u30EA\u30BB\u30C3\u30C8\u306E\u5024\u306B\u7F6E\u304D\u63DB\u3048\u307E\u3059\u3002\u9078\u3093\u3060\u3042\u3068\u3082\u500B\u5225\u306B\u5909\u66F4\u3067\u304D\u3001\u305D\u306E\u5834\u5408\u306F Custom \u306B\u306A\u308A\u307E\u3059\u3002").addDropdown((dropdown) => {
