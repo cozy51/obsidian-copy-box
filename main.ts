@@ -25,7 +25,7 @@ import {
   setTooltip,
 } from "obsidian";
 
-type DesignPreset = "classic" | "modern-blue" | "modern-purple" | "minimal" | "custom";
+type DesignPreset = "classic" | "modern-blue" | "modern-purple" | "dark-brown" | "minimal" | "custom";
 type Palette = Exclude<DesignPreset, "custom">;
 type ShadowLevel = "none" | "weak" | "medium" | "strong";
 
@@ -119,6 +119,13 @@ const PRESETS: Record<Palette, { name: string; settings: Partial<CopyBoxSettings
     settings: {
       gradient: true, gradientAngle: 135, accent: true, accentGradient: true, accentWidth: 3,
       shadow: "weak", border: false, radius: 10,
+    },
+  },
+  "dark-brown": {
+    name: "Dark Brown（暗めのブラウン基調）",
+    settings: {
+      gradient: true, gradientAngle: 135, accent: true, accentGradient: true, accentWidth: 3,
+      shadow: "medium", border: true, radius: 10,
     },
   },
   "minimal": {

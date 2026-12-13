@@ -4353,6 +4353,19 @@ var PRESETS = {
       radius: 10
     }
   },
+  "dark-brown": {
+    name: "Dark Brown\uFF08\u6697\u3081\u306E\u30D6\u30E9\u30A6\u30F3\u57FA\u8ABF\uFF09",
+    settings: {
+      gradient: true,
+      gradientAngle: 135,
+      accent: true,
+      accentGradient: true,
+      accentWidth: 3,
+      shadow: "medium",
+      border: true,
+      radius: 10
+    }
+  },
   "minimal": {
     name: "Minimal\uFF08\u5358\u8272\u30FB\u7D30\u3044\u67A0\u7DDA\u30FB\u5F71\u306A\u3057\uFF09",
     settings: { gradient: false, accent: false, shadow: "none", border: true, radius: 6 }

@@ -80,6 +80,31 @@
   --copy-box-palette-accent-end: #c0a6ee;
 }
 
+/* Dark in both themes: the box sets its own light text and muted colors. */
+.copy-box.copy-box-palette-dark-brown {
+  --copy-box-palette-background: #3a2e26;
+  --copy-box-palette-color: #efe3d3;
+  --copy-box-palette-start: #45362b;
+  --copy-box-palette-end: #2e241e;
+  --copy-box-palette-border: #5c4737;
+  --copy-box-palette-accent: #d9a86c;
+  --copy-box-palette-accent-end: #a86f45;
+  --text-normal: #efe3d3;
+  --text-muted: #c2ad97;
+  --text-faint: #8f7a66;
+  --text-accent: #e4b77e;
+  --interactive-accent: #d9a86c;
+  --background-modifier-hover: rgba(255, 236, 214, 0.1);
+}
+
+.theme-dark .copy-box.copy-box-palette-dark-brown {
+  --copy-box-palette-background: #2b221c;
+  --copy-box-palette-color: #e8dccb;
+  --copy-box-palette-start: #33281f;
+  --copy-box-palette-end: #221a15;
+  --copy-box-palette-border: #4a3a2d;
+}
+
 .copy-box.copy-box-palette-minimal {
   --copy-box-palette-background: var(--background-secondary);
   --copy-box-palette-border: var(--background-modifier-border);
@@ -182,6 +207,13 @@
   --copy-box-header-background: color-mix(in srgb, var(--copy-box-effective-accent) 12%, rgba(0, 0, 0, 0.22));
   --copy-box-header-border: color-mix(in srgb, var(--copy-box-effective-accent) 20%, rgba(255, 255, 255, 0.06));
   --copy-box-title-color: color-mix(in srgb, var(--copy-box-effective-color) 85%, #fff);
+}
+
+.copy-box.copy-box-titled.copy-box-palette-dark-brown,
+.theme-dark .copy-box.copy-box-titled.copy-box-palette-dark-brown {
+  --copy-box-header-background: color-mix(in srgb, var(--copy-box-effective-accent) 14%, rgba(0, 0, 0, 0.18));
+  --copy-box-header-border: color-mix(in srgb, var(--copy-box-effective-accent) 28%, transparent);
+  --copy-box-title-color: color-mix(in srgb, var(--copy-box-effective-color) 88%, #fff);
 }
 
 .copy-box.copy-box-titled.copy-box-accent {
