@@ -4366,6 +4366,19 @@ var PRESETS = {
       radius: 10
     }
   },
+  "ivory": {
+    name: "Ivory\uFF08\u3084\u308F\u3089\u304B\u3044\u30A2\u30A4\u30DC\u30EA\u30FC\uFF09",
+    settings: {
+      gradient: true,
+      gradientAngle: 135,
+      accent: true,
+      accentGradient: true,
+      accentWidth: 3,
+      shadow: "weak",
+      border: true,
+      radius: 10
+    }
+  },
   "minimal": {
     name: "Minimal\uFF08\u5358\u8272\u30FB\u7D30\u3044\u67A0\u7DDA\u30FB\u5F71\u306A\u3057\uFF09",
     settings: { gradient: false, accent: false, shadow: "none", border: true, radius: 6 }
