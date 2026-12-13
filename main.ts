@@ -25,7 +25,7 @@ import {
   setTooltip,
 } from "obsidian";
 
-type DesignPreset = "classic" | "modern-blue" | "modern-purple" | "dark-brown" | "minimal" | "custom";
+type DesignPreset = "classic" | "modern-blue" | "modern-purple" | "light-brown" | "minimal" | "custom";
 type Palette = Exclude<DesignPreset, "custom">;
 type ShadowLevel = "none" | "weak" | "medium" | "strong";
 
@@ -121,11 +121,11 @@ const PRESETS: Record<Palette, { name: string; settings: Partial<CopyBoxSettings
       shadow: "weak", border: false, radius: 10,
     },
   },
-  "dark-brown": {
-    name: "Dark Brown（暗めのブラウン基調）",
+  "light-brown": {
+    name: "Light Brown（明るいブラウンのグラデーション）",
     settings: {
       gradient: true, gradientAngle: 135, accent: true, accentGradient: true, accentWidth: 3,
-      shadow: "medium", border: true, radius: 10,
+      shadow: "weak", border: false, radius: 10,
     },
   },
   "minimal": {
@@ -140,10 +140,18 @@ const DESIGN_KEYS = new Set<keyof CopyBoxSettings>([
   "border", "radius", "gradient", "gradientAngle", "accent", "accentGradient", "accentWidth", "shadow",
 ]);
 
+// Dark Brown was replaced by the lighter Light Brown; old names show the new preset.
+const RENAMED_PRESETS = new Map<string, Palette>([["dark-brown", "light-brown"]]);
+
 // Settings saved before design presets existed keep their look.
 function migrateSettings(saved: Partial<CopyBoxSettings> | null): CopyBoxSettings {
   if (!saved || typeof saved !== "object") return { ...DEFAULTS };
-  if ("preset" in saved) return { ...DEFAULTS, ...saved };
+  if ("preset" in saved) {
+    const settings = { ...DEFAULTS, ...saved };
+    settings.preset = RENAMED_PRESETS.get(settings.preset) ?? settings.preset;
+    settings.palette = RENAMED_PRESETS.get(settings.palette) ?? settings.palette;
+    return settings;
+  }
   const customized = Boolean(saved.background || saved.color || saved.borderColor || saved.border ||
     (saved.radius !== undefined && saved.radius !== 8));
   return {
@@ -377,7 +385,7 @@ function isPalette(value: string): value is Palette {
 
 function boxPreset(info: string): Palette | "" {
   const value = PRESET_ATTRIBUTE.exec(fenceAttributes(info))?.[2] ?? "";
-  return isPalette(value) ? value : "";
+  return isPalette(value) ? value : RENAMED_PRESETS.get(value) ?? "";
 }
 
 function presetOption(preset: string): string {
