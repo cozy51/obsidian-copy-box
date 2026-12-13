@@ -4353,16 +4353,16 @@ var PRESETS = {
       radius: 10
     }
   },
-  "dark-brown": {
-    name: "Dark Brown\uFF08\u6697\u3081\u306E\u30D6\u30E9\u30A6\u30F3\u57FA\u8ABF\uFF09",
+  "light-brown": {
+    name: "Light Brown\uFF08\u660E\u308B\u3044\u30D6\u30E9\u30A6\u30F3\u306E\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3\uFF09",
     settings: {
       gradient: true,
       gradientAngle: 135,
       accent: true,
       accentGradient: true,
       accentWidth: 3,
-      shadow: "medium",
-      border: true,
+      shadow: "weak",
+      border: false,
       radius: 10
     }
   },
@@ -4382,9 +4382,15 @@ var DESIGN_KEYS = /* @__PURE__ */ new Set([
   "accentWidth",
   "shadow"
 ]);
+var RENAMED_PRESETS = /* @__PURE__ */ new Map([["dark-brown", "light-brown"]]);
 function migrateSettings(saved) {
   if (!saved || typeof saved !== "object") return { ...DEFAULTS };
-  if ("preset" in saved) return { ...DEFAULTS, ...saved };
+  if ("preset" in saved) {
+    const settings = { ...DEFAULTS, ...saved };
+    settings.preset = RENAMED_PRESETS.get(settings.preset) ?? settings.preset;
+    settings.palette = RENAMED_PRESETS.get(settings.palette) ?? settings.palette;
+    return settings;
+  }
   const customized = Boolean(saved.background || saved.color || saved.borderColor || saved.border || saved.radius !== void 0 && saved.radius !== 8);
   return {
     ...DEFAULTS,
@@ -4552,7 +4558,7 @@ function isPalette(value) {
 }
 function boxPreset(info) {
   const value = PRESET_ATTRIBUTE.exec(fenceAttributes(info))?.[2] ?? "";
-  return isPalette(value) ? value : "";
+  return isPalette(value) ? value : RENAMED_PRESETS.get(value) ?? "";
 }
 function presetOption(preset) {
   return isPalette(preset) ? " preset=" + preset : "";
