@@ -1148,6 +1148,8 @@ class CopyBoxRender extends MarkdownRenderChild {
 
     this.plugin.rendered.add(this);
     this.applySettings();
+    // Reading view can draw a box with stale or missing fence options: read them from the note.
+    if (!this.live && this.sourceLine) void this.plugin.syncReadingBox(this);
     this.alignOutsideList();
   }
 
@@ -1453,6 +1455,10 @@ export default class CopyBoxPlugin extends Plugin {
       }
     }));
     this.registerEvent(this.app.metadataCache.on("changed", (file, markdown) => {
+      // Reading view can keep its boxes when the note changes: give them the new options.
+      for (const box of this.rendered) {
+        if (!box.live && box.sourceLine && box.sourcePath === file.path) this.applyReadingOptions(box, markdown);
+      }
       const previous = this.previewOptions.get(file.path);
       if (previous === undefined) return;
       const next = fenceOptions(markdown);
@@ -1691,6 +1697,22 @@ export default class CopyBoxPlugin extends Plugin {
     }
     if (!applied) new Notice("ボックスの位置を特定できませんでした。ノートが変更された可能性があります。");
     return applied;
+  }
+
+  async syncReadingBox(box: CopyBoxRender): Promise<void> {
+    const file = this.app.vault.getFileByPath(box.sourcePath);
+    if (!file) return;
+    try {
+      this.applyReadingOptions(box, await this.app.vault.cachedRead(file));
+    } catch {
+      // Keep the options the box was drawn with.
+    }
+  }
+
+  private applyReadingOptions(box: CopyBoxRender, markdown: string): void {
+    const lines = markdown.split(LINE_ENDING);
+    const found = findSourceBox(lines, box.sourceLine?.() ?? -1, box.text);
+    if (found) box.updateFenceOptions(found.match[3]);
   }
 
   private syncLiveOptions(view: EditorView): void {
