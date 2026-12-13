@@ -5184,6 +5184,7 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     });
     this.plugin.rendered.add(this);
     this.applySettings();
+    if (!this.live && this.sourceLine) void this.plugin.syncReadingBox(this);
     this.alignOutsideList();
   }
   // The box position depends only on its indent level, not on the list it is in.
@@ -5466,6 +5467,9 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       }
     }));
     this.registerEvent(this.app.metadataCache.on("changed", (file, markdown) => {
+      for (const box of this.rendered) {
+        if (!box.live && box.sourceLine && box.sourcePath === file.path) this.applyReadingOptions(box, markdown);
+      }
       const previous = this.previewOptions.get(file.path);
       if (previous === void 0) return;
       const next = fenceOptions(markdown);
@@ -5667,6 +5671,19 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     }
     if (!applied) new import_obsidian.Notice("\u30DC\u30C3\u30AF\u30B9\u306E\u4F4D\u7F6E\u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u30CE\u30FC\u30C8\u304C\u5909\u66F4\u3055\u308C\u305F\u53EF\u80FD\u6027\u304C\u3042\u308A\u307E\u3059\u3002");
     return applied;
+  }
+  async syncReadingBox(box) {
+    const file = this.app.vault.getFileByPath(box.sourcePath);
+    if (!file) return;
+    try {
+      this.applyReadingOptions(box, await this.app.vault.cachedRead(file));
+    } catch {
+    }
+  }
+  applyReadingOptions(box, markdown) {
+    const lines = markdown.split(LINE_ENDING);
+    const found = findSourceBox(lines, box.sourceLine?.() ?? -1, box.text);
+    if (found) box.updateFenceOptions(found.match[3]);
   }
   syncLiveOptions(view) {
     const path = view.state.field(import_obsidian.editorInfoField, false)?.file?.path;
