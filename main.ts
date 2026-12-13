@@ -25,7 +25,7 @@ import {
   setTooltip,
 } from "obsidian";
 
-type DesignPreset = "classic" | "modern-blue" | "modern-purple" | "light-brown" | "minimal" | "custom";
+type DesignPreset = "classic" | "modern-blue" | "modern-purple" | "light-brown" | "ivory" | "minimal" | "custom";
 type Palette = Exclude<DesignPreset, "custom">;
 type ShadowLevel = "none" | "weak" | "medium" | "strong";
 
@@ -126,6 +126,13 @@ const PRESETS: Record<Palette, { name: string; settings: Partial<CopyBoxSettings
     settings: {
       gradient: true, gradientAngle: 135, accent: true, accentGradient: true, accentWidth: 3,
       shadow: "weak", border: false, radius: 10,
+    },
+  },
+  "ivory": {
+    name: "Ivory（やわらかいアイボリー）",
+    settings: {
+      gradient: true, gradientAngle: 135, accent: true, accentGradient: true, accentWidth: 3,
+      shadow: "weak", border: true, radius: 10,
     },
   },
   "minimal": {

@@ -100,6 +100,26 @@
   --copy-box-palette-accent-end: #a8754d;
 }
 
+.copy-box.copy-box-palette-ivory {
+  --copy-box-palette-background: #fffdf4;
+  --copy-box-palette-color: #3f3a2e;
+  --copy-box-palette-start: #fffef8;
+  --copy-box-palette-end: #faf5e4;
+  --copy-box-palette-border: #ebe3cb;
+  --copy-box-palette-accent: #c8b27a;
+  --copy-box-palette-accent-end: #e7dab2;
+}
+
+.theme-dark .copy-box.copy-box-palette-ivory {
+  --copy-box-palette-background: #2c2b25;
+  --copy-box-palette-color: #ece6d6;
+  --copy-box-palette-start: #302f28;
+  --copy-box-palette-end: #27261f;
+  --copy-box-palette-border: #46433a;
+  --copy-box-palette-accent: #d8c79a;
+  --copy-box-palette-accent-end: #a3956a;
+}
+
 .copy-box.copy-box-palette-minimal {
   --copy-box-palette-background: var(--background-secondary);
   --copy-box-palette-border: var(--background-modifier-border);
