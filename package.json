@@ -1,9 +1,11 @@
 {
   "name": "copy-box",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "private": true,
   "scripts": {
-    "build": "tsc --noEmit && node esbuild.config.mjs"
+    "build": "tsc --noEmit && node esbuild.config.mjs",
+    "test": "node tests/run.mjs",
+    "release": "npm run build && npm test && node scripts/release.mjs"
   },
   "devDependencies": {
     "@codemirror/language": "6.13.1",
@@ -11,6 +13,7 @@
     "@codemirror/view": "6.43.13",
     "@lezer/markdown": "1.8.2",
     "esbuild": "0.28.2",
+    "jsdom": "27.4.0",
     "obsidian": "1.14.4",
     "typescript": "5.9.3"
   }

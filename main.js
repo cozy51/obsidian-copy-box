@@ -96,7 +96,7 @@ __export(main_exports, {
 module.exports = __toCommonJS(main_exports);
 var import_language = require("@codemirror/language");
 var import_state = require("@codemirror/state");
-var import_view = require("@codemirror/view");
+var import_view2 = require("@codemirror/view");
 
 // node_modules/@lezer/common/dist/index.js
 var DefaultBufferLength = 1024;
@@ -4283,7 +4283,483 @@ var Emoji = {
 };
 
 // main.ts
+var import_obsidian3 = require("obsidian");
+
+// callouts.ts
+var import_view = require("@codemirror/view");
+var import_obsidian2 = require("obsidian");
+
+// markdown-text.ts
+var LINE_ENDING = /\r\n|\r|\n/g;
+function columns(text) {
+  let width = 0;
+  for (const char of text) {
+    width += char === "	" ? 4 - width % 4 : 1;
+  }
+  return width;
+}
+function stripIndent(line, width) {
+  let index = 0;
+  let consumed = 0;
+  while (consumed < width && (line[index] === " " || line[index] === "	")) {
+    consumed += line[index] === "	" ? 4 - consumed % 4 : 1;
+    index++;
+  }
+  return " ".repeat(Math.max(0, consumed - width)) + line.slice(index);
+}
+
+// callout-source.ts
+var CALLOUT_HEADER = /^>[ \t]*\[!([^\]|]+)(?:\|[^\]]*)?\][+-]?[ \t]*(.*)$/;
+var QUOTE_MARK = /^[ \t]*>[ \t]?/;
+var LIST_MARK = /^(?:[-+*]|\d{1,9}[.)])[ \t]+/;
+function sourceCallouts(lines) {
+  const text = lines.join("\n");
+  const starts = [];
+  let offset = 0;
+  for (const line of lines) {
+    starts.push(offset);
+    offset += line.length + 1;
+  }
+  const lineAt = (position) => {
+    let low = 0;
+    let high = lines.length - 1;
+    while (low < high) {
+      const middle = low + high + 1 >> 1;
+      if (starts[middle] <= position) low = middle;
+      else high = middle - 1;
+    }
+    return low;
+  };
+  const callouts = [];
+  parser.parse(text).iterate({
+    enter: ({ name: name2, node }) => {
+      if (name2 !== "Blockquote") return;
+      const first = lineAt(node.from);
+      const header = CALLOUT_HEADER.exec(lines[first].slice(node.from - starts[first]));
+      if (!header) return;
+      const containers = [];
+      for (let parent = node.parent; parent; parent = parent.parent) {
+        if (parent.name === "Blockquote" || parent.name === "ListItem") containers.unshift(parent);
+      }
+      const widths = containers.map((container) => container.name === "ListItem" ? columns(LIST_MARK.exec(text.slice(container.from, container.to))?.[0] ?? "") : null);
+      const own = [header[0]];
+      for (let index = first + 1; index <= lineAt(node.to); index++) {
+        let line = lines[index];
+        for (const width of widths) {
+          if (width !== null) {
+            line = stripIndent(line, width);
+          } else if (QUOTE_MARK.test(line)) {
+            line = line.replace(QUOTE_MARK, "");
+          } else {
+            break;
+          }
+        }
+        own.push(/^[ \t]*>/.test(line) ? line.trimStart() : line);
+      }
+      callouts.push({ type: header[1].trim().toLowerCase(), title: header[2].trim(), lines: own });
+    }
+  });
+  return callouts;
+}
+function matchCallout(callouts, rendered, index) {
+  const target = rendered[index];
+  if (!target) return null;
+  if (callouts.length === rendered.length && callouts.every((callout, i) => callout.type === rendered[i].type)) {
+    return callouts[index];
+  }
+  const same = callouts.filter((callout) => callout.type === target.type && callout.title === target.title);
+  return same.length === 1 ? same[0] : null;
+}
+function calloutBlock(lineAt, start) {
+  const block = [];
+  for (let line = start, text = lineAt(line); text?.trim(); text = lineAt(++line)) block.push(text);
+  const indent = columns(/^[ \t]*/.exec(block[0] ?? "")?.[0] ?? "");
+  return block.map((line) => stripIndent(line, indent));
+}
+function trimBlankLines(lines) {
+  let start = 0;
+  let end = lines.length;
+  while (start < end && !lines[start].trim()) start++;
+  while (end > start && !lines[end - 1].trim()) end--;
+  return lines.slice(start, end).join("\n");
+}
+function calloutMarkdown(callout, format, defaultTitle) {
+  if (format === "markdown") return callout.lines.join("\n");
+  const body = trimBlankLines(callout.lines.slice(1).map((line) => line.replace(/^>[ \t]?/, "")));
+  if (format === "body") return body;
+  return [callout.title || defaultTitle, body].filter(Boolean).join("\n");
+}
+var TYPE_ALIASES = [
+  ["abstract", "summary", "tldr"],
+  ["tip", "hint", "important"],
+  ["success", "check", "done"],
+  ["question", "help", "faq"],
+  ["warning", "caution", "attention"],
+  ["failure", "fail", "missing"],
+  ["danger", "error"],
+  ["quote", "cite"]
+];
+var CANONICAL_TYPES = new Map(TYPE_ALIASES.flatMap((names) => names.map((name2) => [name2, names[0]])));
+function canonicalType(type) {
+  return CANONICAL_TYPES.get(type) ?? type;
+}
+function parseCalloutTypes(value) {
+  return new Set(value.split(/[,、，\n]/).map((name2) => name2.trim().replace(/^\[!/, "").replace(/\]$/, "").trim().toLowerCase()).filter(Boolean).map(canonicalType));
+}
+function calloutTypeEnabled(type, filter, types) {
+  if (filter === "all" || !types.size) return true;
+  return types.has(canonicalType(type.toLowerCase())) === (filter === "include");
+}
+
+// callout-text.ts
+var SKIPPED = "button, script, style, svg, .callout-icon, .callout-fold, .copy-box-callout-controls, .collapse-indicator, .list-bullet, .code-block-flair, .edit-block-button, .embed-actions, .markdown-embed-link, .markdown-embed-title, .embed-title, .inline-title, .metadata-container, .frontmatter";
+var SPACED = /* @__PURE__ */ new Set(["P", "H1", "H2", "H3", "H4", "H5", "H6", "PRE", "TABLE", "BLOCKQUOTE", "HR"]);
+var LINES = /* @__PURE__ */ new Set(["DIV", "LI", "UL", "OL", "TR", "DT", "DD", "DL", "SECTION", "ARTICLE", "DETAILS", "SUMMARY"]);
+function renderedText(root, textOf) {
+  let output = "";
+  let breaks = 0;
+  const separate = (count) => {
+    breaks = Math.max(breaks, count);
+  };
+  const write = (text) => {
+    if (!text) return;
+    if (breaks) {
+      output = output.replace(/ +$/, "");
+      if (output) output += "\n".repeat(breaks);
+      breaks = 0;
+    }
+    output += text;
+  };
+  const visit = (node, preformatted) => {
+    if (node.nodeType === 3) {
+      const raw = node.nodeValue ?? "";
+      if (preformatted) {
+        write(raw);
+        return;
+      }
+      const text = raw.replace(/[ \t\r\n]+/g, " ");
+      const atStart = breaks > 0 || !output || /[ \n\t]$/.test(output);
+      write(atStart ? text.replace(/^ /, "") : text);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const element = node;
+    if (element.matches(SKIPPED)) return;
+    const known = textOf?.(element);
+    if (known !== void 0) {
+      separate(2);
+      write(known);
+      separate(2);
+      return;
+    }
+    if (element.classList.contains("math")) {
+      const block = element.classList.contains("math-block");
+      const formula = element.querySelector("[data-latex]")?.getAttribute("data-latex") ?? element.textContent ?? "";
+      if (block) separate(2);
+      write(formula.trim());
+      if (block) separate(2);
+      return;
+    }
+    const tag = element.tagName;
+    if (tag === "BR") {
+      output = output.replace(/ +$/, "") + "\n";
+      return;
+    }
+    if (tag === "INPUT") {
+      if (element.classList.contains("task-list-item-checkbox")) {
+        write(element.checked ? "\u2611 " : "\u2610 ");
+      }
+      return;
+    }
+    if (tag === "TR") {
+      separate(1);
+      Array.from(element.children).forEach((cell, index) => {
+        if (index) write("	");
+        cell.childNodes.forEach((child) => visit(child, preformatted));
+      });
+      separate(1);
+      return;
+    }
+    const nestedList = (tag === "UL" || tag === "OL") && element.parentElement?.tagName === "LI";
+    const list = (tag === "UL" || tag === "OL") && !nestedList;
+    const gap = SPACED.has(tag) || list || element.classList.contains("callout") ? 2 : LINES.has(tag) ? 1 : 0;
+    if (gap) separate(gap);
+    if (tag === "LI" && element.parentElement?.tagName === "OL") {
+      const items = Array.from(element.parentElement.children).filter((child) => child.tagName === "LI");
+      write(element.parentElement.start + items.indexOf(element) + ". ");
+      const only = element.querySelector(":scope > p");
+      if (only) {
+        element.childNodes.forEach((child) => {
+          if (child === only) {
+            child.childNodes.forEach((inner) => visit(inner, preformatted));
+            separate(2);
+          } else {
+            visit(child, preformatted);
+          }
+        });
+        separate(gap);
+        return;
+      }
+    }
+    element.childNodes.forEach((child) => visit(child, preformatted || tag === "PRE"));
+    if (tag === "PRE") output = output.replace(/\n+$/, "");
+    if (gap) separate(gap);
+  };
+  root.childNodes.forEach((child) => visit(child, false));
+  return output.replace(/[ \t]+$/gm, "").replace(/^\n+|\s+$/g, "");
+}
+
+// copy-button.ts
 var import_obsidian = require("obsidian");
+function createIconButton(parent, cls, icon, label) {
+  const button = parent.createEl("button", { cls: "copy-box-button " + cls, attr: { type: "button" } });
+  (0, import_obsidian.setIcon)(button, icon);
+  button.setAttribute("aria-label", label);
+  (0, import_obsidian.setTooltip)(button, label);
+  return button;
+}
+async function writeClipboard(element, text) {
+  try {
+    const clipboard = element.ownerDocument.defaultView?.navigator.clipboard;
+    if (!clipboard) throw new Error("Clipboard unavailable");
+    await clipboard.writeText(text);
+    return true;
+  } catch {
+    new import_obsidian.Notice("\u30B3\u30D4\u30FC\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u3078\u306E\u30A2\u30AF\u30BB\u30B9\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+    return false;
+  }
+}
+var CopyButton = class {
+  constructor(parent, cls, label) {
+    this.label = label;
+    this.timer = 0;
+    this.el = createIconButton(parent, cls, "copy", label);
+  }
+  setLabel(label) {
+    if (label === this.label) return;
+    this.label = label;
+    if (this.timer) return;
+    this.el.setAttribute("aria-label", label);
+    (0, import_obsidian.setTooltip)(this.el, label);
+  }
+  // Show a check mark for a moment.
+  showCopied() {
+    const view = this.el.ownerDocument.defaultView;
+    if (!view) return;
+    if (this.timer) view.clearTimeout(this.timer);
+    (0, import_obsidian.setIcon)(this.el, "check");
+    this.el.addClass("copy-box-copied");
+    this.el.setAttribute("aria-label", "\u30B3\u30D4\u30FC\u3057\u307E\u3057\u305F");
+    this.timer = view.setTimeout(() => {
+      this.timer = 0;
+      (0, import_obsidian.setIcon)(this.el, "copy");
+      this.el.removeClass("copy-box-copied");
+      this.el.setAttribute("aria-label", this.label);
+    }, 1500);
+  }
+  dispose() {
+    if (this.timer) this.el.ownerDocument.defaultView?.clearTimeout(this.timer);
+    this.timer = 0;
+  }
+};
+
+// callouts.ts
+var CALLOUT_DEFAULTS = {
+  calloutEnabled: true,
+  calloutFormat: "body",
+  calloutVisibility: "always",
+  calloutButtonStyle: "icon",
+  calloutCheckmark: true,
+  calloutNotice: true,
+  calloutTypeFilter: "all",
+  calloutTypes: ""
+};
+var CALLOUT_FORMATS = {
+  "body": "\u672C\u6587\u306E\u307F",
+  "title-body": "\u30BF\u30A4\u30C8\u30EB\u3068\u672C\u6587",
+  "markdown": "Markdown \u5F62\u5F0F\uFF08\u30B3\u30FC\u30EB\u30A2\u30A6\u30C8\u306E\u8A18\u6CD5\u3092\u542B\u3080\uFF09",
+  "plain": "\u30D7\u30EC\u30FC\u30F3\u30C6\u30AD\u30B9\u30C8\uFF08\u672C\u6587\u30FB\u8A18\u6CD5\u306A\u3057\uFF09"
+};
+function childWithClass(parent, cls) {
+  return Array.from(parent.children).find((child) => child.classList.contains(cls)) ?? null;
+}
+function describeCallout(callout) {
+  const title = childWithClass(callout, "callout-title");
+  return {
+    type: (callout.dataset.callout ?? "").toLowerCase(),
+    title: (title && childWithClass(title, "callout-title-inner")?.textContent?.trim()) ?? ""
+  };
+}
+function ownCallouts(root) {
+  return Array.from(root.querySelectorAll(".callout")).filter((callout) => {
+    const embed = callout.closest(".internal-embed");
+    return !embed || embed === root || !root.contains(embed);
+  });
+}
+var CalloutCopyControl = class extends import_obsidian2.MarkdownRenderChild {
+  constructor(callout, owner, section) {
+    super(callout);
+    this.callout = callout;
+    this.owner = owner;
+    this.section = section;
+    this.controls = null;
+    this.button = null;
+  }
+  onload() {
+    this.owner.controls.set(this.callout, this);
+    this.applySettings();
+  }
+  onunload() {
+    this.removeButton();
+    if (this.owner.controls.get(this.callout) === this) this.owner.controls.delete(this.callout);
+  }
+  removeButton() {
+    this.button?.dispose();
+    this.controls?.remove();
+    this.button = this.controls = null;
+  }
+  applySettings() {
+    const { settings } = this.owner.plugin;
+    if (!settings.calloutEnabled || settings.calloutVisibility === "hidden" || !this.owner.typeEnabled(this.callout.dataset.callout ?? "")) {
+      this.removeButton();
+      return;
+    }
+    if (!this.button || !this.controls) this.addButton();
+    if (!this.button || !this.controls) return;
+    this.button.setLabel("\u30B3\u30FC\u30EB\u30A2\u30A6\u30C8\u3092\u30B3\u30D4\u30FC: " + CALLOUT_FORMATS[settings.calloutFormat]);
+    this.controls.classList.toggle("copy-box-callout-hover", settings.calloutVisibility === "hover");
+    if (settings.calloutButtonStyle === "icon-text") this.button.el.dataset.text = "\u30B3\u30D4\u30FC";
+    else delete this.button.el.dataset.text;
+  }
+  addButton() {
+    const title = childWithClass(this.callout, "callout-title");
+    if (!title) return;
+    childWithClass(title, "copy-box-callout-controls")?.remove();
+    this.controls = title.createDiv({ cls: "copy-box-callout-controls" });
+    this.button = new CopyButton(this.controls, "copy-box-copy-button", "\u30B3\u30FC\u30EB\u30A2\u30A6\u30C8\u3092\u30B3\u30D4\u30FC");
+    this.controls.addEventListener("mousedown", (event) => event.preventDefault());
+    this.controls.addEventListener("click", (event) => event.stopPropagation());
+    this.controls.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+    });
+    this.button.el.addEventListener("click", () => void this.copy());
+  }
+  async copy() {
+    const { settings } = this.owner.plugin;
+    const button = this.button;
+    if (!button) return;
+    const text = this.text(settings.calloutFormat);
+    if (!text) {
+      new import_obsidian2.Notice("\u30B3\u30FC\u30EB\u30A2\u30A6\u30C8\u306B\u30B3\u30D4\u30FC\u3059\u308B\u672C\u6587\u304C\u3042\u308A\u307E\u305B\u3093\u3002");
+      return;
+    }
+    if (!await writeClipboard(this.callout, text)) return;
+    if (settings.calloutCheckmark && button === this.button) button.showCopied();
+    if (settings.calloutNotice) new import_obsidian2.Notice("\u30B3\u30D4\u30FC\u3057\u307E\u3057\u305F");
+  }
+  text(format) {
+    if (format === "plain") {
+      const content2 = childWithClass(this.callout, "callout-content");
+      return content2 ? renderedText(content2, (element) => this.owner.copyBoxText(element)) : "";
+    }
+    const source = this.findSource() ?? this.sourceFromHtml();
+    return calloutMarkdown(source, format, describeCallout(this.callout).title);
+  }
+  // Reads the note when the button is pressed, so edits elsewhere in the note do not matter.
+  findSource() {
+    const match = (root, find) => {
+      const rendered = ownCallouts(root);
+      return matchCallout(find(rendered.length), rendered.map(describeCallout), rendered.indexOf(this.callout));
+    };
+    const widget = this.callout.closest(".cm-callout");
+    const embed = this.callout.closest(".internal-embed");
+    if (widget && !(embed && widget.contains(embed))) {
+      const editor = widget.closest(".cm-editor");
+      const view = editor && import_view.EditorView.findFromDOM(editor);
+      if (!view) return null;
+      const { doc } = view.state;
+      const block = calloutBlock(
+        (line) => line < doc.lines ? doc.line(line + 1).text : void 0,
+        doc.lineAt(view.posAtDOM(widget)).number - 1
+      );
+      return match(widget, (count) => sourceCallouts(block).slice(0, count));
+    }
+    const section = this.section?.context.getSectionInfo(this.section.root);
+    if (!this.section || !section) return null;
+    const lines = section.text.split(LINE_ENDING).slice(section.lineStart, section.lineEnd + 1);
+    return match(this.section.root, () => sourceCallouts(lines));
+  }
+  // Other plugins can render a callout that no note contains: rebuild its Markdown.
+  sourceFromHtml() {
+    const { type, title } = describeCallout(this.callout);
+    const content2 = childWithClass(this.callout, "callout-content")?.cloneNode(true);
+    content2?.querySelectorAll("button, .copy-box-callout-controls").forEach((element) => element.remove());
+    const body = content2 ? (0, import_obsidian2.htmlToMarkdown)(content2).trim() : "";
+    const { calloutFold: fold, calloutMetadata: metadata } = this.callout.dataset;
+    const header = "> [!" + type + (metadata ? "|" + metadata : "") + "]" + (fold ?? "") + (title ? " " + title : "");
+    return { type, title, lines: [header, ...body ? body.split("\n").map((line) => ("> " + line).trimEnd()) : []] };
+  }
+};
+var CalloutCopy = class {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.controls = /* @__PURE__ */ new Map();
+    // Buttons added outside the post processor. No view unloads them, so they are dropped here.
+    this.adopted = /* @__PURE__ */ new Set();
+    this.types = /* @__PURE__ */ new Set();
+    this.parsedTypes = "";
+  }
+  typeEnabled(type) {
+    const { calloutTypes, calloutTypeFilter } = this.plugin.settings;
+    if (this.parsedTypes !== calloutTypes) {
+      this.parsedTypes = calloutTypes;
+      this.types = parseCalloutTypes(calloutTypes);
+    }
+    return calloutTypeEnabled(type, calloutTypeFilter, this.types);
+  }
+  copyBoxText(element) {
+    if (!element.classList.contains("block-language-copybox")) return void 0;
+    for (const box of this.plugin.rendered) if (box.containerEl === element) return box.copyText;
+    return void 0;
+  }
+  process(root, context) {
+    for (const control of this.adopted) {
+      if (control.callout.isConnected) continue;
+      control.unload();
+      this.adopted.delete(control);
+    }
+    for (const callout of root.querySelectorAll(".callout")) {
+      if (this.controls.has(callout)) continue;
+      context.addChild(new CalloutCopyControl(callout, this, { root, context }));
+    }
+  }
+  // Notes that were already open when the plugin was enabled have been rendered without it.
+  attachToOpenViews() {
+    this.plugin.app.workspace.iterateAllLeaves(({ view }) => {
+      const missing = Array.from(view.containerEl.querySelectorAll(".callout")).filter((callout) => !this.controls.has(callout));
+      const reading = view instanceof import_obsidian2.MarkdownView ? view.previewMode.containerEl : null;
+      if (view instanceof import_obsidian2.MarkdownView && (view.data.includes("[!") || missing.some((callout) => reading?.contains(callout)))) {
+        view.previewMode.rerender(true);
+      }
+      for (const callout of missing) {
+        if (reading?.contains(callout)) continue;
+        const control = new CalloutCopyControl(callout, this);
+        control.load();
+        this.adopted.add(control);
+      }
+    });
+  }
+  applySettings() {
+    for (const control of [...this.controls.values()]) control.applySettings();
+  }
+  unload() {
+    for (const control of [...this.controls.values()]) control.unload();
+    this.controls.clear();
+    this.adopted.clear();
+  }
+};
+
+// main.ts
 var DEFAULTS = {
   preset: "modern-purple",
   palette: "modern-purple",
@@ -4311,7 +4787,8 @@ var DEFAULTS = {
   accentColor: "",
   accentEndColor: "",
   accentWidth: 3,
-  shadow: "weak"
+  shadow: "weak",
+  ...CALLOUT_DEFAULTS
 };
 var CLEARED_COLORS = {
   background: "",
@@ -4416,13 +4893,13 @@ function migrateSettings(saved) {
     shadow: "none"
   };
 }
-var LINE_ENDING = /\r\n|\r|\n/g;
 var LIST_START = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
 var FENCE_START = /^((?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*)(`{3,}|~{3,})[ \t]*copybox(?=[ \t]|$)(.*)$/;
 var LOOSE_CLOSING = /^([ \t\u00a0\u3000>]*)(`{3,}|~{3,})[ \t\u00a0\u3000]*$/;
 var INDENT_ATTRIBUTE = /([ \t]+)indent=(\d+)(?=[ \t]|$)/;
 var EXCLUDE_FLAG = /(?:^|[ \t])exclude(?=[ \t]|$)/i;
 var CODEBLOCK_CUSTOMIZER = "codeblock-customizer";
+var CALLOUT_COPY_BUTTONS = "callout-copy-buttons";
 var MAX_INDENT = 99;
 var OMITTED_INDENT = 1;
 var COLOR_VARIABLES = {
@@ -4460,22 +4937,6 @@ function applyBoxStyle(element, settings) {
   classList.toggle("copy-box-clickable", settings.clickToCopy);
 }
 var parsedMarkdown;
-function columns(text) {
-  let width = 0;
-  for (const char of text) {
-    width += char === "	" ? 4 - width % 4 : 1;
-  }
-  return width;
-}
-function stripIndent(line, width) {
-  let index = 0;
-  let consumed = 0;
-  while (consumed < width && (line[index] === " " || line[index] === "	")) {
-    consumed += line[index] === "	" ? 4 - consumed % 4 : 1;
-    index++;
-  }
-  return " ".repeat(Math.max(0, consumed - width)) + line.slice(index);
-}
 function encodeLineEndings(text) {
   const endings = text.match(LINE_ENDING) ?? [];
   let info = "";
@@ -4698,7 +5159,7 @@ function isCommentedFence(view, editor, box) {
 }
 function indentSelectedBox(view, step) {
   if (view.state.selection.ranges.length !== 1 || view.state.selection.main.empty) return false;
-  const editor = view.state.field(import_obsidian.editorInfoField, false)?.editor;
+  const editor = view.state.field(import_obsidian3.editorInfoField, false)?.editor;
   if (!editor) return false;
   const box = findCopyBoxFence(editor, true);
   if (!box || isCommentedFence(view, editor, box)) return false;
@@ -4707,7 +5168,7 @@ function indentSelectedBox(view, step) {
 }
 function indentListItemAfterBox(view, unit) {
   if (view.state.selection.ranges.length !== 1) return false;
-  const editor = view.state.field(import_obsidian.editorInfoField, false)?.editor;
+  const editor = view.state.field(import_obsidian3.editorInfoField, false)?.editor;
   if (!editor) return false;
   const from = editor.getCursor("from");
   const to = editor.getCursor("to");
@@ -4758,7 +5219,7 @@ function trimCopyBoxPaste(event, view) {
   const pasted = clipboard.getData("text/plain");
   const text = pasted.trim();
   if (text === pasted && !/[\r\n]/.test(pasted)) return false;
-  const editor = view.state.field(import_obsidian.editorInfoField, false)?.editor;
+  const editor = view.state.field(import_obsidian3.editorInfoField, false)?.editor;
   if (!editor) return false;
   const from = editor.getCursor("from");
   const to = editor.getCursor("to");
@@ -4993,7 +5454,7 @@ function replaceChangedText(editor, before, after) {
     editor.offsetToPos(before.length - end)
   );
 }
-var CopyBoxTextModal = class extends import_obsidian.Modal {
+var CopyBoxTextModal = class extends import_obsidian3.Modal {
   constructor(app, heading2, initial, onSubmit, settings) {
     super(app);
     this.heading = heading2;
@@ -5003,7 +5464,7 @@ var CopyBoxTextModal = class extends import_obsidian.Modal {
   }
   onOpen() {
     this.setTitle(this.heading);
-    new import_obsidian.Setting(this.contentEl).setName("\u30BF\u30A4\u30C8\u30EB").setDesc("\u5165\u529B\u3059\u308B\u3068\u672C\u6587\u306E\u4E0A\u306B\u8868\u793A\u3057\u307E\u3059\u3002\u7A7A\u6B04\u306A\u3089\u30BF\u30A4\u30C8\u30EB\u3092\u8868\u793A\u3057\u307E\u305B\u3093\u3002").addText((input) => {
+    new import_obsidian3.Setting(this.contentEl).setName("\u30BF\u30A4\u30C8\u30EB").setDesc("\u5165\u529B\u3059\u308B\u3068\u672C\u6587\u306E\u4E0A\u306B\u8868\u793A\u3057\u307E\u3059\u3002\u7A7A\u6B04\u306A\u3089\u30BF\u30A4\u30C8\u30EB\u3092\u8868\u793A\u3057\u307E\u305B\u3093\u3002").addText((input) => {
       input.setPlaceholder("\u306A\u3057").setValue(this.draft.title).onChange((value) => {
         this.draft.title = value;
       });
@@ -5020,7 +5481,7 @@ var CopyBoxTextModal = class extends import_obsidian.Modal {
         text: "\u533A\u5207\u308A\u8A18\u53F7 " + separator + " \u3092\u633F\u5165",
         attr: { type: "button" }
       });
-      (0, import_obsidian.setTooltip)(insert, "\u30AB\u30FC\u30BD\u30EB\u4F4D\u7F6E\u306B\u533A\u5207\u308A\u8A18\u53F7\u3092\u5165\u308C\u307E\u3059\u3002\u533A\u5207\u3063\u305F\u90E8\u5206\u3054\u3068\u306B\u30AF\u30EA\u30C3\u30AF\u3067\u30B3\u30D4\u30FC\u3067\u304D\u307E\u3059\u3002");
+      (0, import_obsidian3.setTooltip)(insert, "\u30AB\u30FC\u30BD\u30EB\u4F4D\u7F6E\u306B\u533A\u5207\u308A\u8A18\u53F7\u3092\u5165\u308C\u307E\u3059\u3002\u533A\u5207\u3063\u305F\u90E8\u5206\u3054\u3068\u306B\u30AF\u30EA\u30C3\u30AF\u3067\u30B3\u30D4\u30FC\u3067\u304D\u307E\u3059\u3002");
       insert.addEventListener("mousedown", (event) => event.preventDefault());
       insert.addEventListener("click", () => this.insertSeparator());
     }
@@ -5031,12 +5492,12 @@ var CopyBoxTextModal = class extends import_obsidian.Modal {
       this.submit();
       return false;
     });
-    new import_obsidian.Setting(this.contentEl).setDesc("Ctrl/Cmd + Enter \u3067\u4FDD\u5B58").addButton((button) => button.setButtonText("\u30AD\u30E3\u30F3\u30BB\u30EB").onClick(() => this.close())).addButton((button) => button.setButtonText("\u4FDD\u5B58").setCta().onClick(() => this.submit()));
+    new import_obsidian3.Setting(this.contentEl).setDesc("Ctrl/Cmd + Enter \u3067\u4FDD\u5B58").addButton((button) => button.setButtonText("\u30AD\u30E3\u30F3\u30BB\u30EB").onClick(() => this.close())).addButton((button) => button.setButtonText("\u4FDD\u5B58").setCta().onClick(() => this.submit()));
     window.setTimeout(() => this.textarea.focus());
   }
   // Sample boxes in each design, chosen by click or arrow keys like radio buttons.
   addPresetPicker() {
-    new import_obsidian.Setting(this.contentEl).setName("\u30C7\u30B6\u30A4\u30F3").setDesc("\u3053\u306E\u30DC\u30C3\u30AF\u30B9\u3060\u3051\u306B\u4F7F\u3046\u30D7\u30EA\u30BB\u30C3\u30C8\u3067\u3059\u3002\u300C\u5171\u901A\u8A2D\u5B9A\u300D\u306A\u3089\u8A2D\u5B9A\u753B\u9762\u306E\u30C7\u30B6\u30A4\u30F3\u306B\u5F93\u3044\u307E\u3059\u3002").settingEl.addClass("copy-box-preset-heading");
+    new import_obsidian3.Setting(this.contentEl).setName("\u30C7\u30B6\u30A4\u30F3").setDesc("\u3053\u306E\u30DC\u30C3\u30AF\u30B9\u3060\u3051\u306B\u4F7F\u3046\u30D7\u30EA\u30BB\u30C3\u30C8\u3067\u3059\u3002\u300C\u5171\u901A\u8A2D\u5B9A\u300D\u306A\u3089\u8A2D\u5B9A\u753B\u9762\u306E\u30C7\u30B6\u30A4\u30F3\u306B\u5F93\u3044\u307E\u3059\u3002").settingEl.addClass("copy-box-preset-heading");
     const group = this.contentEl.createDiv({
       cls: "copy-box-preset-picker",
       attr: { role: "radiogroup", "aria-label": "\u30C7\u30B6\u30A4\u30F3" }
@@ -5093,7 +5554,7 @@ var CopyBoxTextModal = class extends import_obsidian.Modal {
     this.contentEl.empty();
   }
 };
-var CopyBoxDeleteModal = class extends import_obsidian.Modal {
+var CopyBoxDeleteModal = class extends import_obsidian3.Modal {
   constructor(app, text, onConfirm) {
     super(app);
     this.text = text;
@@ -5103,7 +5564,7 @@ var CopyBoxDeleteModal = class extends import_obsidian.Modal {
     this.setTitle("Copy Box \u3092\u524A\u9664");
     this.contentEl.createEl("p", { text: "\u3053\u306E\u30DC\u30C3\u30AF\u30B9\u3092\u30CE\u30FC\u30C8\u304B\u3089\u524A\u9664\u3057\u307E\u3059\u304B\uFF1F" });
     if (this.text) this.contentEl.createDiv({ cls: "copy-box-delete-preview", text: this.text });
-    new import_obsidian.Setting(this.contentEl).addButton((button) => button.setButtonText("\u30AD\u30E3\u30F3\u30BB\u30EB").onClick(() => this.close())).addButton((button) => button.setButtonText("\u524A\u9664").setWarning().onClick(() => {
+    new import_obsidian3.Setting(this.contentEl).addButton((button) => button.setButtonText("\u30AD\u30E3\u30F3\u30BB\u30EB").onClick(() => this.close())).addButton((button) => button.setButtonText("\u524A\u9664").setWarning().onClick(() => {
       this.close();
       this.onConfirm();
     }));
@@ -5112,7 +5573,7 @@ var CopyBoxDeleteModal = class extends import_obsidian.Modal {
     this.contentEl.empty();
   }
 };
-var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
+var CopyBoxRender = class extends import_obsidian3.MarkdownRenderChild {
   constructor(containerEl, plugin, text, info, sourcePath, relativeLine, sourceLine, live = false) {
     super(containerEl);
     this.plugin = plugin;
@@ -5124,7 +5585,6 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     this.live = live;
     this.expandButtons = [];
     this.expanded = false;
-    this.copiedTimer = 0;
     this.renderedKey = null;
   }
   onload() {
@@ -5135,16 +5595,9 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     this.title = header.createDiv({ cls: "copy-box-title" });
     const controls = header.createDiv({ cls: "copy-box-controls" });
     const editable = this.live || this.sourceLine !== void 0;
-    const control = (cls, icon, label) => {
-      const button = controls.createEl("button", { cls: "copy-box-button " + cls, attr: { type: "button" } });
-      (0, import_obsidian.setIcon)(button, icon);
-      button.setAttribute("aria-label", label);
-      (0, import_obsidian.setTooltip)(button, label);
-      return button;
-    };
-    this.button = control("copy-box-copy-button", "copy", "\u30C6\u30AD\u30B9\u30C8\u3092\u30B3\u30D4\u30FC");
+    this.button = new CopyButton(controls, "copy-box-copy-button", "\u30C6\u30AD\u30B9\u30C8\u3092\u30B3\u30D4\u30FC");
     if (editable) {
-      const more = control("copy-box-menu-button", "more-horizontal", "\u30DC\u30C3\u30AF\u30B9\u306E\u64CD\u4F5C");
+      const more = createIconButton(controls, "copy-box-menu-button", "more-horizontal", "\u30DC\u30C3\u30AF\u30B9\u306E\u64CD\u4F5C");
       const showMenu = (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -5174,7 +5627,7 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
       observer.observe(this.content);
       this.register(() => observer.disconnect());
     }
-    this.registerDomEvent(this.button, "click", (event) => {
+    this.registerDomEvent(this.button.el, "click", (event) => {
       event.stopPropagation();
       void this.copy();
     });
@@ -5210,7 +5663,7 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     this.register(() => observer.disconnect());
   }
   onunload() {
-    if (this.copiedTimer) this.box.ownerDocument.defaultView?.clearTimeout(this.copiedTimer);
+    this.button?.dispose();
     this.plugin.rendered.delete(this);
     this.box?.remove();
   }
@@ -5291,7 +5744,7 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
           text: part,
           attr: { role: "button", tabindex: "0", "aria-label": "\u3053\u306E\u90E8\u5206\u3092\u30B3\u30D4\u30FC: " + part }
         });
-        (0, import_obsidian.setTooltip)(segment, "\u3053\u306E\u90E8\u5206\u3092\u30B3\u30D4\u30FC");
+        (0, import_obsidian3.setTooltip)(segment, "\u3053\u306E\u90E8\u5206\u3092\u30B3\u30D4\u30FC");
         this.registerDomEvent(segment, "click", (event) => {
           event.stopPropagation();
           if (this.selectingText()) return;
@@ -5313,50 +5766,27 @@ var CopyBoxRender = class extends import_obsidian.MarkdownRenderChild {
     return !!selection && !selection.isCollapsed && (!!selection.anchorNode && this.box.contains(selection.anchorNode) || !!selection.focusNode && this.box.contains(selection.focusNode));
   }
   async copyPart(segment, part) {
-    try {
-      const clipboard = this.box.ownerDocument.defaultView?.navigator.clipboard;
-      if (!clipboard) throw new Error("Clipboard unavailable");
-      await clipboard.writeText(part);
-      segment.removeClass("copy-box-part-copied");
-      void segment.offsetWidth;
-      segment.addClass("copy-box-part-copied");
-      new import_obsidian.Notice("\u30B3\u30D4\u30FC\u3057\u307E\u3057\u305F: " + part);
-    } catch {
-      new import_obsidian.Notice("\u30B3\u30D4\u30FC\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u3078\u306E\u30A2\u30AF\u30BB\u30B9\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
-    }
+    if (!await writeClipboard(this.box, part)) return;
+    segment.removeClass("copy-box-part-copied");
+    void segment.offsetWidth;
+    segment.addClass("copy-box-part-copied");
+    new import_obsidian3.Notice("\u30B3\u30D4\u30FC\u3057\u307E\u3057\u305F: " + part);
   }
-  // Show a check mark on the copy button for a moment.
-  showCopied() {
-    const view = this.box.ownerDocument.defaultView;
-    if (!view) return;
-    if (this.copiedTimer) view.clearTimeout(this.copiedTimer);
-    (0, import_obsidian.setIcon)(this.button, "check");
-    this.button.addClass("copy-box-copied");
-    this.button.setAttribute("aria-label", "\u30B3\u30D4\u30FC\u3057\u307E\u3057\u305F");
-    this.copiedTimer = view.setTimeout(() => {
-      this.copiedTimer = 0;
-      (0, import_obsidian.setIcon)(this.button, "copy");
-      this.button.removeClass("copy-box-copied");
-      this.button.setAttribute("aria-label", "\u30C6\u30AD\u30B9\u30C8\u3092\u30B3\u30D4\u30FC");
-    }, 1500);
+  get copyText() {
+    return restoreLineEndings(joinParts(this.text, this.plugin.settings.separator), this.info);
   }
   async copy() {
-    try {
-      const clipboard = this.box.ownerDocument.defaultView?.navigator.clipboard;
-      if (!clipboard) throw new Error("Clipboard unavailable");
-      await clipboard.writeText(restoreLineEndings(joinParts(this.text, this.plugin.settings.separator), this.info));
-      this.showCopied();
-      new import_obsidian.Notice("\u30B3\u30D4\u30FC\u3057\u307E\u3057\u305F");
-    } catch {
-      new import_obsidian.Notice("\u30B3\u30D4\u30FC\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u3078\u306E\u30A2\u30AF\u30BB\u30B9\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
-    }
+    if (!await writeClipboard(this.box, this.copyText)) return;
+    this.button.showCopied();
+    new import_obsidian3.Notice("\u30B3\u30D4\u30FC\u3057\u307E\u3057\u305F");
   }
 };
-var CopyBoxPlugin = class extends import_obsidian.Plugin {
+var CopyBoxPlugin = class extends import_obsidian3.Plugin {
   constructor() {
     super(...arguments);
     this.settings = { ...DEFAULTS };
     this.rendered = /* @__PURE__ */ new Set();
+    this.callouts = new CalloutCopy(this);
     this.previewOptions = /* @__PURE__ */ new Map();
     this.sections = /* @__PURE__ */ new WeakMap();
     this.saveQueue = Promise.resolve();
@@ -5405,6 +5835,9 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       }
       this.render(context, container, source, opening?.[3] ?? "", 0, void 0, true);
     });
+    this.registerMarkdownPostProcessor((root, context) => this.callouts.process(root, context));
+    if (this.app.workspace.layoutReady) this.callouts.attachToOpenViews();
+    this.register(() => this.callouts.unload());
     this.addCommand({
       id: "insert",
       name: "\u7A7A\u306E\u30DC\u30C3\u30AF\u30B9\u3092\u633F\u5165",
@@ -5449,12 +5882,12 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       });
     }
     this.registerEditorExtension([
-      import_state.Prec.highest(import_view.keymap.of([
+      import_state.Prec.highest(import_view2.keymap.of([
         { key: "Tab", run: (view) => indentSelectedBox(view, 1) || indentListItemAfterBox(view, this.indentUnit()) },
         { key: "Shift-Tab", run: (view) => indentSelectedBox(view, -1) }
       ])),
-      import_state.Prec.high(import_view.EditorView.domEventHandlers({ paste: trimCopyBoxPaste })),
-      import_view.EditorView.updateListener.of((update) => {
+      import_state.Prec.high(import_view2.EditorView.domEventHandlers({ paste: trimCopyBoxPaste })),
+      import_view2.EditorView.updateListener.of((update) => {
         if (update.docChanged) this.queueClosingRepair(update);
         if (update.docChanged || update.selectionSet || update.viewportChanged) {
           this.syncLiveOptions(update.view);
@@ -5462,7 +5895,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       })
     ]);
     this.registerEvent(this.app.workspace.on("editor-change", (editor, info) => {
-      if (info instanceof import_obsidian.MarkdownView && fenceOptions(info.data) !== fenceOptions(editor.getValue())) {
+      if (info instanceof import_obsidian3.MarkdownView && fenceOptions(info.data) !== fenceOptions(editor.getValue())) {
         info.previewMode.rerender(true);
       }
     }));
@@ -5476,13 +5909,13 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       if (previous === next) return;
       this.previewOptions.set(file.path, next);
       for (const { view } of this.app.workspace.getLeavesOfType("markdown")) {
-        if (view instanceof import_obsidian.MarkdownView && view.file === file && view.getMode() === "preview") {
+        if (view instanceof import_obsidian3.MarkdownView && view.file === file && view.getMode() === "preview") {
           view.previewMode.rerender(true);
         }
       }
     }));
     this.registerEvent(this.app.workspace.on("file-open", () => {
-      const view = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
+      const view = this.app.workspace.getActiveViewOfType(import_obsidian3.MarkdownView);
       if (!view) return;
       const editor = view.editor;
       const lines = [];
@@ -5508,13 +5941,20 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     if (!lines.size) return;
     window.setTimeout(() => {
       if (update.view.state.doc !== doc) return;
-      const editor = update.view.state.field(import_obsidian.editorInfoField, false)?.editor;
+      const editor = update.view.state.field(import_obsidian3.editorInfoField, false)?.editor;
       if (editor) repairClosingFences(editor, lines);
     });
   }
-  codeblockCustomizerEnabled() {
+  pluginEnabled(id) {
     const plugins = this.app.plugins;
-    return plugins?.enabledPlugins?.has(CODEBLOCK_CUSTOMIZER) ?? false;
+    return plugins?.enabledPlugins?.has(id) ?? false;
+  }
+  codeblockCustomizerEnabled() {
+    return this.pluginEnabled(CODEBLOCK_CUSTOMIZER);
+  }
+  // The original plugin adds buttons of its own to the same callouts.
+  calloutCopyButtonsEnabled() {
+    return this.pluginEnabled(CALLOUT_COPY_BUTTONS);
   }
   insertBox(editor, text) {
     insertCopyBox(editor, text, this.settings.defaultIndent, this.codeblockCustomizerEnabled());
@@ -5544,12 +5984,13 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
   }
   saveSettings() {
     for (const box of this.rendered) box.applySettings();
+    this.callouts.applySettings();
     const snapshot = { ...this.settings };
     this.saveQueue = this.saveQueue.then(async () => {
       try {
         await this.saveData(snapshot);
       } catch {
-        new import_obsidian.Notice("Copy Box \u306E\u8A2D\u5B9A\u3092\u4FDD\u5B58\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002");
+        new import_obsidian3.Notice("Copy Box \u306E\u8A2D\u5B9A\u3092\u4FDD\u5B58\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002");
       }
     });
   }
@@ -5557,7 +5998,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     context.addChild(new CopyBoxRender(container, this, source, info, context.sourcePath, relativeLine, sourceLine, live));
   }
   showBoxMenu(event, render) {
-    new import_obsidian.Menu().addItem((item) => item.setTitle("\u7DE8\u96C6").setIcon("pencil").onClick(() => this.openEditModal(render))).addItem((item) => item.setTitle("\u4E0B\u306B\u30DC\u30C3\u30AF\u30B9\u3092\u8FFD\u52A0").setIcon("plus").onClick(() => {
+    new import_obsidian3.Menu().addItem((item) => item.setTitle("\u7DE8\u96C6").setIcon("pencil").onClick(() => this.openEditModal(render))).addItem((item) => item.setTitle("\u4E0B\u306B\u30DC\u30C3\u30AF\u30B9\u3092\u8FFD\u52A0").setIcon("plus").onClick(() => {
       this.openAddModal((draft) => void this.editBox(render, (lines, box) => {
         const indent = continuationPrefix(box.match[1]);
         const level = indentLevel(box.match[3]);
@@ -5597,23 +6038,23 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       return true;
     };
     if (render.containerEl.closest(".markdown-embed")) {
-      new import_obsidian.Notice("\u57CB\u3081\u8FBC\u307F\u8868\u793A\u306E\u30DC\u30C3\u30AF\u30B9\u306F\u7DE8\u96C6\u3067\u304D\u307E\u305B\u3093\u3002\u5143\u306E\u30CE\u30FC\u30C8\u3067\u64CD\u4F5C\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+      new import_obsidian3.Notice("\u57CB\u3081\u8FBC\u307F\u8868\u793A\u306E\u30DC\u30C3\u30AF\u30B9\u306F\u7DE8\u96C6\u3067\u304D\u307E\u305B\u3093\u3002\u5143\u306E\u30CE\u30FC\u30C8\u3067\u64CD\u4F5C\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
       return false;
     }
     if (render.live) {
       const editorEl = render.containerEl.closest(".cm-editor");
       const widget = render.containerEl.closest(".cm-embed-block");
-      const view = editorEl && import_view.EditorView.findFromDOM(editorEl);
-      const editor = view?.state.field(import_obsidian.editorInfoField, false)?.editor;
+      const view = editorEl && import_view2.EditorView.findFromDOM(editorEl);
+      const editor = view?.state.field(import_obsidian3.editorInfoField, false)?.editor;
       if (!view || !widget || !editor) {
-        new import_obsidian.Notice("\u30DC\u30C3\u30AF\u30B9\u306E\u4F4D\u7F6E\u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u7DE8\u96C6\u30D3\u30E5\u30FC\u3067\u64CD\u4F5C\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+        new import_obsidian3.Notice("\u30DC\u30C3\u30AF\u30B9\u306E\u4F4D\u7F6E\u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u7DE8\u96C6\u30D3\u30E5\u30FC\u3067\u64CD\u4F5C\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
         return false;
       }
       const line = view.state.doc.lineAt(view.posAtDOM(widget)).number - 1 + render.relativeLine;
       const before = editor.getValue();
       const lines = before.split("\n");
       if (!apply(lines, line)) {
-        new import_obsidian.Notice("\u30DC\u30C3\u30AF\u30B9\u306E\u4F4D\u7F6E\u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u30CE\u30FC\u30C8\u304C\u5909\u66F4\u3055\u308C\u305F\u53EF\u80FD\u6027\u304C\u3042\u308A\u307E\u3059\u3002");
+        new import_obsidian3.Notice("\u30DC\u30C3\u30AF\u30B9\u306E\u4F4D\u7F6E\u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u30CE\u30FC\u30C8\u304C\u5909\u66F4\u3055\u308C\u305F\u53EF\u80FD\u6027\u304C\u3042\u308A\u307E\u3059\u3002");
         return false;
       }
       replaceChangedText(editor, before, lines.join("\n"));
@@ -5621,7 +6062,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     }
     const sourceLine = render.sourceLine?.() ?? null;
     if (sourceLine === null) {
-      new import_obsidian.Notice("\u30DC\u30C3\u30AF\u30B9\u306E\u4F4D\u7F6E\u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u7DE8\u96C6\u30D3\u30E5\u30FC\u3067\u64CD\u4F5C\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+      new import_obsidian3.Notice("\u30DC\u30C3\u30AF\u30B9\u306E\u4F4D\u7F6E\u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u7DE8\u96C6\u30D3\u30E5\u30FC\u3067\u64CD\u4F5C\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
       return false;
     }
     return this.editSource(render.sourcePath, (lines) => apply(lines, sourceLine));
@@ -5631,7 +6072,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     if (event.defaultPrevented || !(event.target instanceof Element)) return;
     const target = event.target;
     if (target.closest(".block-language-copybox, a, input, button, img, .internal-embed, .mod-frontmatter")) return;
-    const view = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
+    const view = this.app.workspace.getActiveViewOfType(import_obsidian3.MarkdownView);
     const file = view?.file;
     if (!view || !file || view.getMode() !== "preview" || !view.previewMode.containerEl.contains(target)) return;
     if (target.ownerDocument.getSelection()?.isCollapsed === false) return;
@@ -5651,7 +6092,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     }
     const expected = section.text.split(LINE_ENDING)[line];
     event.preventDefault();
-    new import_obsidian.Menu().addItem((menuItem) => menuItem.setTitle("\u3053\u306E\u4E0B\u306B Copy Box \u3092\u8FFD\u52A0").setIcon("plus").onClick(() => {
+    new import_obsidian3.Menu().addItem((menuItem) => menuItem.setTitle("\u3053\u306E\u4E0B\u306B Copy Box \u3092\u8FFD\u52A0").setIcon("plus").onClick(() => {
       this.openAddModal((draft) => void this.editSource(file.path, (lines) => lines[line] === expected && insertBoxAfter(lines, line, draft, this.settings.defaultIndent, this.codeblockCustomizerEnabled())));
     })).showAtMouseEvent(event);
   }
@@ -5666,10 +6107,10 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
         return applied ? lines.join(eol) : data;
       });
     } catch {
-      new import_obsidian.Notice("\u30CE\u30FC\u30C8\u3092\u66F4\u65B0\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002");
+      new import_obsidian3.Notice("\u30CE\u30FC\u30C8\u3092\u66F4\u65B0\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002");
       return false;
     }
-    if (!applied) new import_obsidian.Notice("\u30DC\u30C3\u30AF\u30B9\u306E\u4F4D\u7F6E\u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u30CE\u30FC\u30C8\u304C\u5909\u66F4\u3055\u308C\u305F\u53EF\u80FD\u6027\u304C\u3042\u308A\u307E\u3059\u3002");
+    if (!applied) new import_obsidian3.Notice("\u30DC\u30C3\u30AF\u30B9\u306E\u4F4D\u7F6E\u3092\u7279\u5B9A\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u30CE\u30FC\u30C8\u304C\u5909\u66F4\u3055\u308C\u305F\u53EF\u80FD\u6027\u304C\u3042\u308A\u307E\u3059\u3002");
     return applied;
   }
   async syncReadingBox(box) {
@@ -5686,7 +6127,7 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
     if (found) box.updateFenceOptions(found.match[3]);
   }
   syncLiveOptions(view) {
-    const path = view.state.field(import_obsidian.editorInfoField, false)?.file?.path;
+    const path = view.state.field(import_obsidian3.editorInfoField, false)?.file?.path;
     if (!path) return;
     const doc = view.state.doc;
     let lines = null;
@@ -5718,23 +6159,23 @@ var CopyBoxPlugin = class extends import_obsidian.Plugin {
       const ownerWindow = window.activeWindow ?? window;
       text = (await ownerWindow.navigator.clipboard.readText()).trim();
     } catch {
-      new import_obsidian.Notice("\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u3092\u8AAD\u307F\u53D6\u308C\u307E\u305B\u3093\u3067\u3057\u305F\u3002");
+      new import_obsidian3.Notice("\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u3092\u8AAD\u307F\u53D6\u308C\u307E\u305B\u3093\u3067\u3057\u305F\u3002");
       return;
     }
     const active = this.app.workspace.activeEditor;
     if (active?.editor !== editor || active.file !== file || editor.getValue() !== previousText || editor.posToOffset(editor.getCursor("from")) !== from || editor.posToOffset(editor.getCursor("to")) !== to) {
-      new import_obsidian.Notice("\u633F\u5165\u5148\u304C\u5909\u308F\u308A\u307E\u3057\u305F\u3002Copy Box \u306E\u30B3\u30DE\u30F3\u30C9\u3092\u518D\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+      new import_obsidian3.Notice("\u633F\u5165\u5148\u304C\u5909\u308F\u308A\u307E\u3057\u305F\u3002Copy Box \u306E\u30B3\u30DE\u30F3\u30C9\u3092\u518D\u5B9F\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
       return;
     }
     if (!text) {
-      new import_obsidian.Notice("\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u306B\u30C6\u30AD\u30B9\u30C8\u304C\u3042\u308A\u307E\u305B\u3093\u3002");
+      new import_obsidian3.Notice("\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u306B\u30C6\u30AD\u30B9\u30C8\u304C\u3042\u308A\u307E\u305B\u3093\u3002");
       return;
     }
     this.insertBox(editor, text);
   }
 };
 var PREVIEW_TEXT = "\\\\server\\shared\\\u88FD\u9020\\||item_A*01.xlsx\nhttps://example.com/parts/item_A\n\u54C1\u756A AB-1234_5  \uFF08\u30B3\u30D4\u30FC\u6642\u306F\u5143\u306E\u7A7A\u767D\u30FB\u8A18\u53F7\u3092\u4FDD\u6301\u3057\u307E\u3059\uFF09";
-var CopyBoxSettingTab = class extends import_obsidian.PluginSettingTab {
+var CopyBoxSettingTab = class extends import_obsidian3.PluginSettingTab {
   constructor(plugin) {
     super(plugin.app, plugin);
     this.plugin = plugin;
@@ -5756,8 +6197,8 @@ var CopyBoxSettingTab = class extends import_obsidian.PluginSettingTab {
     previewHost.createDiv({ cls: "copy-box-settings-preview-label", text: "\u30D7\u30EC\u30D3\u30E5\u30FC" });
     this.preview = new CopyBoxRender(previewHost.createDiv(), this.plugin, PREVIEW_TEXT, " indent=0" + titleOptions("\u{1F4C1} \u30B5\u30F3\u30D7\u30EB\u306E\u30BF\u30A4\u30C8\u30EB"), "", 0);
     this.preview.load();
-    new import_obsidian.Setting(containerEl).setName("\u30C7\u30B6\u30A4\u30F3").setHeading();
-    new import_obsidian.Setting(containerEl).setName("\u30D7\u30EA\u30BB\u30C3\u30C8").setDesc("\u9078\u3076\u3068\u3001\u80CC\u666F\u30FB\u30A2\u30AF\u30BB\u30F3\u30C8\u30E9\u30A4\u30F3\u30FB\u5F71\u30FB\u67A0\u7DDA\u30FB\u89D2\u4E38\u3068\u5404\u8272\u3092\u30D7\u30EA\u30BB\u30C3\u30C8\u306E\u5024\u306B\u7F6E\u304D\u63DB\u3048\u307E\u3059\u3002\u9078\u3093\u3060\u3042\u3068\u3082\u500B\u5225\u306B\u5909\u66F4\u3067\u304D\u3001\u305D\u306E\u5834\u5408\u306F Custom \u306B\u306A\u308A\u307E\u3059\u3002").addDropdown((dropdown) => {
+    new import_obsidian3.Setting(containerEl).setName("\u30C7\u30B6\u30A4\u30F3").setHeading();
+    new import_obsidian3.Setting(containerEl).setName("\u30D7\u30EA\u30BB\u30C3\u30C8").setDesc("\u9078\u3076\u3068\u3001\u80CC\u666F\u30FB\u30A2\u30AF\u30BB\u30F3\u30C8\u30E9\u30A4\u30F3\u30FB\u5F71\u30FB\u67A0\u7DDA\u30FB\u89D2\u4E38\u3068\u5404\u8272\u3092\u30D7\u30EA\u30BB\u30C3\u30C8\u306E\u5024\u306B\u7F6E\u304D\u63DB\u3048\u307E\u3059\u3002\u9078\u3093\u3060\u3042\u3068\u3082\u500B\u5225\u306B\u5909\u66F4\u3067\u304D\u3001\u305D\u306E\u5834\u5408\u306F Custom \u306B\u306A\u308A\u307E\u3059\u3002").addDropdown((dropdown) => {
       for (const [key, preset] of Object.entries(PRESETS)) dropdown.addOption(key, preset.name);
       dropdown.addOption("custom", "Custom\uFF08\u500B\u5225\u8A2D\u5B9A\uFF09");
       dropdown.setValue(this.plugin.settings.preset).onChange((value) => {
@@ -5766,26 +6207,26 @@ var CopyBoxSettingTab = class extends import_obsidian.PluginSettingTab {
       });
       this.plugin.onPresetChange = () => dropdown.setValue(this.plugin.settings.preset);
     });
-    new import_obsidian.Setting(containerEl).setName("\u80CC\u666F").setHeading();
-    new import_obsidian.Setting(containerEl).setName("\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3\u80CC\u666F").addToggle((toggle) => toggle.setValue(this.plugin.settings.gradient).onChange((value) => this.plugin.updateSetting("gradient", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u80CC\u666F").setHeading();
+    new import_obsidian3.Setting(containerEl).setName("\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3\u80CC\u666F").addToggle((toggle) => toggle.setValue(this.plugin.settings.gradient).onChange((value) => this.plugin.updateSetting("gradient", value)));
     this.addColorSetting("gradientStart", "\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3\u306E\u958B\u59CB\u8272");
     this.addColorSetting("gradientEnd", "\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3\u306E\u7D42\u4E86\u8272");
-    new import_obsidian.Setting(containerEl).setName("\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3\u306E\u89D2\u5EA6").setDesc("0\u301C360 \u5EA6\uFF08\u521D\u671F\u5024 135 \u5EA6\uFF09").addSlider((slider) => slider.setLimits(0, 360, 5).setValue(this.plugin.settings.gradientAngle).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("gradientAngle", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3\u306E\u89D2\u5EA6").setDesc("0\u301C360 \u5EA6\uFF08\u521D\u671F\u5024 135 \u5EA6\uFF09").addSlider((slider) => slider.setLimits(0, 360, 5).setValue(this.plugin.settings.gradientAngle).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("gradientAngle", value)));
     this.addColorSetting("background", "\u80CC\u666F\u8272", "\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3\u80CC\u666F\u304C\u30AA\u30D5\u306E\u3068\u304D\u306B\u4F7F\u3044\u307E\u3059\u3002");
     this.addColorSetting("color", "\u6587\u5B57\u8272");
-    new import_obsidian.Setting(containerEl).setName("\u30A2\u30AF\u30BB\u30F3\u30C8\u30E9\u30A4\u30F3").setHeading();
-    new import_obsidian.Setting(containerEl).setName("\u5DE6\u5074\u306E\u30A2\u30AF\u30BB\u30F3\u30C8\u30E9\u30A4\u30F3").addToggle((toggle) => toggle.setValue(this.plugin.settings.accent).onChange((value) => this.plugin.updateSetting("accent", value)));
-    new import_obsidian.Setting(containerEl).setName("\u30E9\u30A4\u30F3\u306E\u8272\u306E\u7A2E\u985E").addDropdown((dropdown) => dropdown.addOption("solid", "\u5358\u8272").addOption("gradient", "\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3").setValue(this.plugin.settings.accentGradient ? "gradient" : "solid").onChange((value) => this.plugin.updateSetting("accentGradient", value === "gradient")));
+    new import_obsidian3.Setting(containerEl).setName("\u30A2\u30AF\u30BB\u30F3\u30C8\u30E9\u30A4\u30F3").setHeading();
+    new import_obsidian3.Setting(containerEl).setName("\u5DE6\u5074\u306E\u30A2\u30AF\u30BB\u30F3\u30C8\u30E9\u30A4\u30F3").addToggle((toggle) => toggle.setValue(this.plugin.settings.accent).onChange((value) => this.plugin.updateSetting("accent", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u30E9\u30A4\u30F3\u306E\u8272\u306E\u7A2E\u985E").addDropdown((dropdown) => dropdown.addOption("solid", "\u5358\u8272").addOption("gradient", "\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3").setValue(this.plugin.settings.accentGradient ? "gradient" : "solid").onChange((value) => this.plugin.updateSetting("accentGradient", value === "gradient")));
     this.addColorSetting("accentColor", "\u30E9\u30A4\u30F3\u306E\u8272", "\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3\u306E\u3068\u304D\u306F\u4E0A\u7AEF\u306E\u8272\u3067\u3059\u3002");
     this.addColorSetting("accentEndColor", "\u30E9\u30A4\u30F3\u306E\u7D42\u4E86\u8272", "\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3\u306E\u3068\u304D\u306E\u4E0B\u7AEF\u306E\u8272\u3067\u3059\u3002");
-    new import_obsidian.Setting(containerEl).setName("\u30E9\u30A4\u30F3\u306E\u5E45").setDesc("1\u301C8 px\uFF08\u521D\u671F\u5024 3 px\uFF09").addSlider((slider) => slider.setLimits(1, 8, 1).setValue(this.plugin.settings.accentWidth).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("accentWidth", value)));
-    new import_obsidian.Setting(containerEl).setName("\u5F71\u3068\u67A0\u7DDA").setHeading();
-    new import_obsidian.Setting(containerEl).setName("\u5F71").addDropdown((dropdown) => dropdown.addOption("none", "\u306A\u3057").addOption("weak", "\u5F31\u3044").addOption("medium", "\u4E2D\u7A0B\u5EA6").addOption("strong", "\u5F37\u3044").setValue(this.plugin.settings.shadow).onChange((value) => this.plugin.updateSetting("shadow", value)));
-    new import_obsidian.Setting(containerEl).setName("\u67A0\u7DDA").addToggle((toggle) => toggle.setValue(this.plugin.settings.border).onChange((value) => this.plugin.updateSetting("border", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u30E9\u30A4\u30F3\u306E\u5E45").setDesc("1\u301C8 px\uFF08\u521D\u671F\u5024 3 px\uFF09").addSlider((slider) => slider.setLimits(1, 8, 1).setValue(this.plugin.settings.accentWidth).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("accentWidth", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u5F71\u3068\u67A0\u7DDA").setHeading();
+    new import_obsidian3.Setting(containerEl).setName("\u5F71").addDropdown((dropdown) => dropdown.addOption("none", "\u306A\u3057").addOption("weak", "\u5F31\u3044").addOption("medium", "\u4E2D\u7A0B\u5EA6").addOption("strong", "\u5F37\u3044").setValue(this.plugin.settings.shadow).onChange((value) => this.plugin.updateSetting("shadow", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u67A0\u7DDA").addToggle((toggle) => toggle.setValue(this.plugin.settings.border).onChange((value) => this.plugin.updateSetting("border", value)));
     this.addColorSetting("borderColor", "\u67A0\u7DDA\u8272", "\u67A0\u7DDA\u3092\u30AA\u30F3\u306B\u3059\u308B\u3068\u3001\u9078\u3093\u3060\u8272\u304C\u9069\u7528\u3055\u308C\u307E\u3059\u3002");
-    new import_obsidian.Setting(containerEl).setName("\u89D2\u4E38").setDesc("0\u301C32 px").addSlider((slider) => slider.setLimits(0, 32, 1).setValue(this.plugin.settings.radius).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("radius", value)));
-    new import_obsidian.Setting(containerEl).setName("\u6587\u5B57\u3068\u4F59\u767D").setHeading();
-    new import_obsidian.Setting(containerEl).setName("\u6587\u5B57\u30B5\u30A4\u30BA").setDesc("8\u301C48 px \u306E\u6574\u6570\u3092\u6307\u5B9A\u3067\u304D\u307E\u3059\u3002\u7A7A\u6B04\u306A\u3089\u672C\u6587\u306B\u5408\u308F\u305B\u307E\u3059\u3002").addText((input) => {
+    new import_obsidian3.Setting(containerEl).setName("\u89D2\u4E38").setDesc("0\u301C32 px").addSlider((slider) => slider.setLimits(0, 32, 1).setValue(this.plugin.settings.radius).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("radius", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u6587\u5B57\u3068\u4F59\u767D").setHeading();
+    new import_obsidian3.Setting(containerEl).setName("\u6587\u5B57\u30B5\u30A4\u30BA").setDesc("8\u301C48 px \u306E\u6574\u6570\u3092\u6307\u5B9A\u3067\u304D\u307E\u3059\u3002\u7A7A\u6B04\u306A\u3089\u672C\u6587\u306B\u5408\u308F\u305B\u307E\u3059\u3002").addText((input) => {
       input.setPlaceholder("\u672C\u6587\u3068\u540C\u3058").setValue(this.plugin.settings.fontSize).onChange((raw) => {
         const value = raw.trim();
         const accepted = !value || /^\d{1,2}$/.test(value) && Number(value) >= 8 && Number(value) <= 48;
@@ -5794,19 +6235,35 @@ var CopyBoxSettingTab = class extends import_obsidian.PluginSettingTab {
         if (accepted) this.plugin.updateSetting("fontSize", value);
       });
     });
-    new import_obsidian.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5185\u306E\u4F59\u767D").setDesc("0\u301C32 px").addSlider((slider) => slider.setLimits(0, 32, 1).setValue(this.plugin.settings.padding).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("padding", value)));
-    new import_obsidian.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5916\u5074\u306E\u4E0A\u4E0B\u4F59\u767D").setDesc("0\u301C32 px").addSlider((slider) => slider.setLimits(0, 32, 1).setValue(this.plugin.settings.outerMargin).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("outerMargin", value)));
-    new import_obsidian.Setting(containerEl).setName("\u914D\u7F6E\u3068\u64CD\u4F5C").setHeading();
-    new import_obsidian.Setting(containerEl).setName("1\u6BB5\u3042\u305F\u308A\u306E\u30A4\u30F3\u30C7\u30F3\u30C8\u5E45").setDesc("4\u301C64 px").addSlider((slider) => slider.setLimits(4, 64, 1).setValue(this.plugin.settings.indentWidth).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("indentWidth", value)));
-    new import_obsidian.Setting(containerEl).setName("\u65B0\u3057\u3044\u30DC\u30C3\u30AF\u30B9\u306E\u30A4\u30F3\u30C7\u30F3\u30C8").setDesc("\u30B3\u30DE\u30F3\u30C9\u3067\u4F5C\u308B\u30DC\u30C3\u30AF\u30B9\u306E\u6BB5\u6570\u3067\u3059\u30020\u301C10\u6BB5\u3002\u4F5C\u6210\u5F8C\u306F Tab / Shift+Tab \u3067\u5909\u66F4\u3067\u304D\u307E\u3059\u3002").addSlider((slider) => slider.setLimits(0, 10, 1).setValue(this.plugin.settings.defaultIndent).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("defaultIndent", value)));
-    new import_obsidian.Setting(containerEl).setName("\u30B3\u30D4\u30FC\u30A2\u30A4\u30B3\u30F3").addDropdown((dropdown) => dropdown.addOption("always", "\u5E38\u306B\u8868\u793A").addOption("hover", "\u30DE\u30A6\u30B9\u30DB\u30D0\u30FC\u6642\u306B\u8868\u793A").setValue(this.plugin.settings.iconOnHover ? "hover" : "always").onChange((value) => this.plugin.updateSetting("iconOnHover", value === "hover")));
-    new import_obsidian.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5168\u4F53\u3092\u30AF\u30EA\u30C3\u30AF\u3057\u3066\u30B3\u30D4\u30FC").addToggle((toggle) => toggle.setValue(this.plugin.settings.clickToCopy).onChange((value) => this.plugin.updateSetting("clickToCopy", value)));
-    new import_obsidian.Setting(containerEl).setName("\u5206\u5272\u30B3\u30D4\u30FC\u306E\u533A\u5207\u308A\u8A18\u53F7").setDesc("\u672C\u6587\u306E\u884C\u3092\u3053\u306E\u8A18\u53F7\u3067\u533A\u5207\u308B\u3068\u3001\u533A\u5207\u3063\u305F\u90E8\u5206\u3054\u3068\u306B\u30AF\u30EA\u30C3\u30AF\u3067\u30B3\u30D4\u30FC\u3067\u304D\u307E\u3059\u3002\u30B3\u30D4\u30FC\u30DC\u30BF\u30F3\u3067\u306F\u533A\u5207\u308A\u8A18\u53F7\uFF08\u524D\u5F8C\u306E\u7A7A\u767D\u3092\u542B\u3080\uFF09\u3092\u9664\u3044\u305F\u5168\u4F53\u3092\u30B3\u30D4\u30FC\u3057\u307E\u3059\u3002\u7A7A\u6B04\u3067\u5206\u5272\u3057\u307E\u305B\u3093\u3002").addText((input) => input.setPlaceholder("\u5206\u5272\u3057\u306A\u3044").setValue(this.plugin.settings.separator).onChange((value) => this.plugin.updateSetting("separator", value.trim())));
-    new import_obsidian.Setting(containerEl).setName("Markdown \u306E\u4E00\u90E8\u3092\u8868\u793A\u306B\u53CD\u6620").setDesc("**\u592A\u5B57**\u3001`\u30B3\u30FC\u30C9`\u3001\u884C\u982D\u306E\u300C- \u300D\u306E\u7B87\u6761\u66F8\u304D\u3001\u300C# \u300D\u306E\u898B\u51FA\u3057\u3092\u8868\u793A\u306B\u53CD\u6620\u3057\u307E\u3059\u3002\\ \u3084\u5358\u72EC\u306E * _ \u306F\u305D\u306E\u307E\u307E\u8868\u793A\u3057\u307E\u3059\u3002\u30B3\u30D4\u30FC\u3059\u308B\u5185\u5BB9\u306F\u66F8\u3044\u305F\u3068\u304A\u308A\u306E\u30C6\u30AD\u30B9\u30C8\u3067\u3059\u3002").addToggle((toggle) => toggle.setValue(this.plugin.settings.markdown).onChange((value) => this.plugin.updateSetting("markdown", value)));
-    new import_obsidian.Setting(containerEl).setName("\u9577\u3044\u30DC\u30C3\u30AF\u30B9\u3092\u6298\u308A\u305F\u305F\u3080\u884C\u6570").setDesc("\u3053\u306E\u884C\u6570\u3092\u8D85\u3048\u308B\u30DC\u30C3\u30AF\u30B9\u306F\u5148\u982D\u3060\u3051\u3092\u8868\u793A\u3057\u3001\u300C\u3059\u3079\u3066\u8868\u793A\u300D\u3067\u5C55\u958B\u3057\u307E\u3059\u30020 \u3067\u6298\u308A\u305F\u305F\u307F\u307E\u305B\u3093\u3002").addSlider((slider) => slider.setLimits(0, 100, 1).setValue(this.plugin.settings.collapseLines).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("collapseLines", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5185\u306E\u4F59\u767D").setDesc("0\u301C32 px").addSlider((slider) => slider.setLimits(0, 32, 1).setValue(this.plugin.settings.padding).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("padding", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5916\u5074\u306E\u4E0A\u4E0B\u4F59\u767D").setDesc("0\u301C32 px").addSlider((slider) => slider.setLimits(0, 32, 1).setValue(this.plugin.settings.outerMargin).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("outerMargin", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u914D\u7F6E\u3068\u64CD\u4F5C").setHeading();
+    new import_obsidian3.Setting(containerEl).setName("1\u6BB5\u3042\u305F\u308A\u306E\u30A4\u30F3\u30C7\u30F3\u30C8\u5E45").setDesc("4\u301C64 px").addSlider((slider) => slider.setLimits(4, 64, 1).setValue(this.plugin.settings.indentWidth).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("indentWidth", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u65B0\u3057\u3044\u30DC\u30C3\u30AF\u30B9\u306E\u30A4\u30F3\u30C7\u30F3\u30C8").setDesc("\u30B3\u30DE\u30F3\u30C9\u3067\u4F5C\u308B\u30DC\u30C3\u30AF\u30B9\u306E\u6BB5\u6570\u3067\u3059\u30020\u301C10\u6BB5\u3002\u4F5C\u6210\u5F8C\u306F Tab / Shift+Tab \u3067\u5909\u66F4\u3067\u304D\u307E\u3059\u3002").addSlider((slider) => slider.setLimits(0, 10, 1).setValue(this.plugin.settings.defaultIndent).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("defaultIndent", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u30B3\u30D4\u30FC\u30A2\u30A4\u30B3\u30F3").addDropdown((dropdown) => dropdown.addOption("always", "\u5E38\u306B\u8868\u793A").addOption("hover", "\u30DE\u30A6\u30B9\u30DB\u30D0\u30FC\u6642\u306B\u8868\u793A").setValue(this.plugin.settings.iconOnHover ? "hover" : "always").onChange((value) => this.plugin.updateSetting("iconOnHover", value === "hover")));
+    new import_obsidian3.Setting(containerEl).setName("\u30DC\u30C3\u30AF\u30B9\u5168\u4F53\u3092\u30AF\u30EA\u30C3\u30AF\u3057\u3066\u30B3\u30D4\u30FC").addToggle((toggle) => toggle.setValue(this.plugin.settings.clickToCopy).onChange((value) => this.plugin.updateSetting("clickToCopy", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u5206\u5272\u30B3\u30D4\u30FC\u306E\u533A\u5207\u308A\u8A18\u53F7").setDesc("\u672C\u6587\u306E\u884C\u3092\u3053\u306E\u8A18\u53F7\u3067\u533A\u5207\u308B\u3068\u3001\u533A\u5207\u3063\u305F\u90E8\u5206\u3054\u3068\u306B\u30AF\u30EA\u30C3\u30AF\u3067\u30B3\u30D4\u30FC\u3067\u304D\u307E\u3059\u3002\u30B3\u30D4\u30FC\u30DC\u30BF\u30F3\u3067\u306F\u533A\u5207\u308A\u8A18\u53F7\uFF08\u524D\u5F8C\u306E\u7A7A\u767D\u3092\u542B\u3080\uFF09\u3092\u9664\u3044\u305F\u5168\u4F53\u3092\u30B3\u30D4\u30FC\u3057\u307E\u3059\u3002\u7A7A\u6B04\u3067\u5206\u5272\u3057\u307E\u305B\u3093\u3002").addText((input) => input.setPlaceholder("\u5206\u5272\u3057\u306A\u3044").setValue(this.plugin.settings.separator).onChange((value) => this.plugin.updateSetting("separator", value.trim())));
+    new import_obsidian3.Setting(containerEl).setName("Markdown \u306E\u4E00\u90E8\u3092\u8868\u793A\u306B\u53CD\u6620").setDesc("**\u592A\u5B57**\u3001`\u30B3\u30FC\u30C9`\u3001\u884C\u982D\u306E\u300C- \u300D\u306E\u7B87\u6761\u66F8\u304D\u3001\u300C# \u300D\u306E\u898B\u51FA\u3057\u3092\u8868\u793A\u306B\u53CD\u6620\u3057\u307E\u3059\u3002\\ \u3084\u5358\u72EC\u306E * _ \u306F\u305D\u306E\u307E\u307E\u8868\u793A\u3057\u307E\u3059\u3002\u30B3\u30D4\u30FC\u3059\u308B\u5185\u5BB9\u306F\u66F8\u3044\u305F\u3068\u304A\u308A\u306E\u30C6\u30AD\u30B9\u30C8\u3067\u3059\u3002").addToggle((toggle) => toggle.setValue(this.plugin.settings.markdown).onChange((value) => this.plugin.updateSetting("markdown", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u9577\u3044\u30DC\u30C3\u30AF\u30B9\u3092\u6298\u308A\u305F\u305F\u3080\u884C\u6570").setDesc("\u3053\u306E\u884C\u6570\u3092\u8D85\u3048\u308B\u30DC\u30C3\u30AF\u30B9\u306F\u5148\u982D\u3060\u3051\u3092\u8868\u793A\u3057\u3001\u300C\u3059\u3079\u3066\u8868\u793A\u300D\u3067\u5C55\u958B\u3057\u307E\u3059\u30020 \u3067\u6298\u308A\u305F\u305F\u307F\u307E\u305B\u3093\u3002").addSlider((slider) => slider.setLimits(0, 100, 1).setValue(this.plugin.settings.collapseLines).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("collapseLines", value)));
+    this.addCalloutSettings();
+  }
+  addCalloutSettings() {
+    const { containerEl, plugin } = this;
+    const heading2 = new import_obsidian3.Setting(containerEl).setName("\u30B3\u30FC\u30EB\u30A2\u30A6\u30C8\u306E\u30B3\u30D4\u30FC").setHeading();
+    if (plugin.calloutCopyButtonsEnabled()) {
+      heading2.setDesc("Callout Copy Buttons \u30D7\u30E9\u30B0\u30A4\u30F3\u3082\u6709\u52B9\u306B\u306A\u3063\u3066\u3044\u307E\u3059\u3002\u30DC\u30BF\u30F3\u304C\u4E8C\u91CD\u306B\u8868\u793A\u3055\u308C\u308B\u305F\u3081\u3001\u3069\u3061\u3089\u304B\u4E00\u65B9\u3092\u7121\u52B9\u306B\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+    }
+    new import_obsidian3.Setting(containerEl).setName("\u30B3\u30FC\u30EB\u30A2\u30A6\u30C8\u306E\u30B3\u30D4\u30FC\u6A5F\u80FD").setDesc("\u30B3\u30FC\u30EB\u30A2\u30A6\u30C8\u306E\u53F3\u4E0A\u306B\u30B3\u30D4\u30FC\u30DC\u30BF\u30F3\u3092\u8868\u793A\u3057\u307E\u3059\u3002\u5165\u308C\u5B50\u306E\u30B3\u30FC\u30EB\u30A2\u30A6\u30C8\u306B\u3082\u305D\u308C\u305E\u308C\u8868\u793A\u3057\u307E\u3059\u3002").addToggle((toggle) => toggle.setValue(plugin.settings.calloutEnabled).onChange((value) => plugin.updateSetting("calloutEnabled", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u30B3\u30D4\u30FC\u5F62\u5F0F").setDesc("\u300C\u672C\u6587\u306E\u307F\u300D\u300C\u30BF\u30A4\u30C8\u30EB\u3068\u672C\u6587\u300D\u306F > \u3068 [!\u7A2E\u985E] \u3092\u9664\u304D\u3001\u30EA\u30F3\u30AF\u3084\u8868\u306A\u3069\u306E\u66F8\u304D\u65B9\u306F\u305D\u306E\u307E\u307E\u30B3\u30D4\u30FC\u3057\u307E\u3059\u3002\u300C\u30D7\u30EC\u30FC\u30F3\u30C6\u30AD\u30B9\u30C8\u300D\u306F\u8A18\u6CD5\u3092\u9664\u3044\u305F\u672C\u6587\u306E\u6587\u5B57\u3060\u3051\u3092\u30B3\u30D4\u30FC\u3057\u307E\u3059\u3002").addDropdown((dropdown) => dropdown.addOptions(CALLOUT_FORMATS).setValue(plugin.settings.calloutFormat).onChange((value) => plugin.updateSetting("calloutFormat", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u30DC\u30BF\u30F3\u306E\u8868\u793A\u65B9\u6CD5").setDesc("\u300C\u30DE\u30A6\u30B9\u30DB\u30D0\u30FC\u6642\u306E\u307F\u8868\u793A\u300D\u3067\u3082\u3001\u30DB\u30D0\u30FC\u3067\u304D\u306A\u3044\u7AEF\u672B\u3067\u306F\u5E38\u306B\u8868\u793A\u3057\u307E\u3059\u3002").addDropdown((dropdown) => dropdown.addOption("always", "\u5E38\u306B\u8868\u793A").addOption("hover", "\u30DE\u30A6\u30B9\u30DB\u30D0\u30FC\u6642\u306E\u307F\u8868\u793A").addOption("hidden", "\u975E\u8868\u793A").setValue(plugin.settings.calloutVisibility).onChange((value) => plugin.updateSetting("calloutVisibility", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u30DC\u30BF\u30F3\u306E\u5185\u5BB9").addDropdown((dropdown) => dropdown.addOption("icon", "\u30A2\u30A4\u30B3\u30F3\u306E\u307F").addOption("icon-text", "\u30A2\u30A4\u30B3\u30F3\uFF0B\u300C\u30B3\u30D4\u30FC\u300D\u306E\u6587\u5B57").setValue(plugin.settings.calloutButtonStyle).onChange((value) => plugin.updateSetting("calloutButtonStyle", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u30B3\u30D4\u30FC\u6210\u529F\u6642\u306E\u30C1\u30A7\u30C3\u30AF\u30DE\u30FC\u30AF").setDesc("\u30B3\u30D4\u30FC\u306B\u6210\u529F\u3059\u308B\u3068\u3001\u30A2\u30A4\u30B3\u30F3\u3092\u7D04 1.5 \u79D2\u9593\u30C1\u30A7\u30C3\u30AF\u30DE\u30FC\u30AF\u306B\u5909\u3048\u307E\u3059\u3002").addToggle((toggle) => toggle.setValue(plugin.settings.calloutCheckmark).onChange((value) => plugin.updateSetting("calloutCheckmark", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u30B3\u30D4\u30FC\u5B8C\u4E86\u901A\u77E5").setDesc("\u30B3\u30D4\u30FC\u306B\u6210\u529F\u3059\u308B\u3068\u300C\u30B3\u30D4\u30FC\u3057\u307E\u3057\u305F\u300D\u3068\u901A\u77E5\u3057\u307E\u3059\u3002\u30AA\u30D5\u306B\u3057\u3066\u3082\u3001\u5931\u6557\u3057\u305F\u3068\u304D\u306F\u901A\u77E5\u3057\u307E\u3059\u3002").addToggle((toggle) => toggle.setValue(plugin.settings.calloutNotice).onChange((value) => plugin.updateSetting("calloutNotice", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u5BFE\u8C61\u30B3\u30FC\u30EB\u30A2\u30A6\u30C8\u306E\u7A2E\u985E").addDropdown((dropdown) => dropdown.addOption("all", "\u3059\u3079\u3066").addOption("include", "\u6307\u5B9A\u3057\u305F\u7A2E\u985E\u306E\u307F").addOption("exclude", "\u6307\u5B9A\u3057\u305F\u7A2E\u985E\u3092\u9664\u304F").setValue(plugin.settings.calloutTypeFilter).onChange((value) => plugin.updateSetting("calloutTypeFilter", value)));
+    new import_obsidian3.Setting(containerEl).setName("\u7A2E\u985E\u306E\u6307\u5B9A").setDesc("\u30AB\u30F3\u30DE\u307E\u305F\u306F\u300C\u3001\u300D\u3067\u533A\u5207\u308A\u307E\u3059\u3002\u30AB\u30B9\u30BF\u30E0\u306E\u7A2E\u985E\u3082\u6307\u5B9A\u3067\u304D\u307E\u3059\u3002tip \u3068 hint \u306E\u3088\u3046\u306A\u6A19\u6E96\u306E\u5225\u540D\u306F\u540C\u3058\u7A2E\u985E\u3068\u3057\u3066\u6271\u3044\u307E\u3059\u3002\u7A7A\u6B04\u306A\u3089\u3059\u3079\u3066\u304C\u5BFE\u8C61\u3067\u3059\u3002").addText((input) => input.setPlaceholder("note, tip, my-callout").setValue(plugin.settings.calloutTypes).onChange((value) => plugin.updateSetting("calloutTypes", value)));
   }
   addColorSetting(key, name2, description = "\u8272\u898B\u672C\u3092\u30AF\u30EA\u30C3\u30AF\u3057\u3066\u8272\u3092\u9078\u3073\u307E\u3059\u3002") {
-    const setting = new import_obsidian.Setting(this.containerEl).setName(name2).setDesc(description);
+    const setting = new import_obsidian3.Setting(this.containerEl).setName(name2).setDesc(description);
     let picker;
     let reset;
     let updatingSwatch = false;
