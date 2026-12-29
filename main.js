@@ -91,7 +91,8 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 // main.ts
 var main_exports = {};
 __export(main_exports, {
-  default: () => CopyBoxPlugin
+  default: () => CopyBoxPlugin,
+  positionPastBox: () => positionPastBox
 });
 module.exports = __toCommonJS(main_exports);
 var import_language = require("@codemirror/language");
@@ -5115,6 +5116,20 @@ function findCopyBoxFence(editor, wholeSelection) {
   }
   return box;
 }
+function positionPastBox(editor) {
+  if (editor.somethingSelected()) return null;
+  const cursor = editor.getCursor();
+  let box = findCopyBoxFence(editor, false);
+  if (!box || cursor.line !== box.opening.line || cursor.ch > box.opening.ch) return null;
+  while (box) {
+    const line = box.closing.line + 1;
+    if (line >= editor.lineCount()) return null;
+    const opening = FENCE_START.exec(editor.getLine(line));
+    box = opening && copyBoxFenceAt(editor, { line, ch: opening[1].length + 1 });
+    if (!box) return { line, ch: 0 };
+  }
+  return null;
+}
 function closingFenceRepairs(editor, lines) {
   const markdown = editor.getValue();
   const changes = [];
@@ -5945,9 +5960,22 @@ var CopyBoxPlugin = class extends import_obsidian3.Plugin {
       }
       if (lines.length) repairClosingFences(editor, lines);
       if (this.codeblockCustomizerEnabled()) excludeFromCodeblockCustomizer(editor);
+      this.showBoxAtCursor(view);
+      const { file } = view;
+      window.setTimeout(() => {
+        if (view.file === file) this.showBoxAtCursor(view);
+      }, 50);
     }));
     this.registerDomEvent(document, "contextmenu", (event) => this.readingViewMenu(event));
     this.addSettingTab(new CopyBoxSettingTab(this));
+  }
+  // A note that starts with a box opens with the cursor on it, which shows the code of the box.
+  showBoxAtCursor({ editor, contentEl }) {
+    const element = contentEl.querySelector(".cm-editor");
+    const view = element && import_view2.EditorView.findFromDOM(element);
+    if (!view || !view.state.field(import_obsidian3.editorLivePreviewField, false)) return;
+    const position = positionPastBox(editor);
+    if (position) view.dispatch({ selection: { anchor: editor.posToOffset(position) } });
   }
   queueClosingRepair(update) {
     if (update.state.readOnly || !update.state.doc.toString().includes("copybox")) return;

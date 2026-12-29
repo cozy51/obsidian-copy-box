@@ -11,6 +11,7 @@ import {
   type EditorChange,
   type EditorPosition,
   editorInfoField,
+  editorLivePreviewField,
   type MarkdownPostProcessorContext,
   MarkdownRenderChild,
   MarkdownView,
@@ -457,6 +458,23 @@ function findCopyBoxFence(editor: Editor, wholeSelection: boolean): CopyBoxFence
     if (from.line !== opening.line || !includesEnd) return null;
   }
   return box;
+}
+
+// Where to put a cursor that sits right before a box, so that Live Preview shows the box and not its code.
+// Null when the cursor is elsewhere, or when no line follows the box.
+export function positionPastBox(editor: Editor): EditorPosition | null {
+  if (editor.somethingSelected()) return null;
+  const cursor = editor.getCursor();
+  let box = findCopyBoxFence(editor, false);
+  if (!box || cursor.line !== box.opening.line || cursor.ch > box.opening.ch) return null;
+  while (box) {
+    const line: number = box.closing.line + 1;
+    if (line >= editor.lineCount()) return null;
+    const opening = FENCE_START.exec(editor.getLine(line));
+    box = opening && copyBoxFenceAt(editor, { line, ch: opening[1].length + 1 });
+    if (!box) return { line, ch: 0 };
+  }
+  return null;
 }
 
 function closingFenceRepairs(editor: Editor, lines: Iterable<number>): EditorChange[] {
@@ -1445,11 +1463,25 @@ export default class CopyBoxPlugin extends Plugin {
       }
       if (lines.length) repairClosingFences(editor, lines);
       if (this.codeblockCustomizerEnabled()) excludeFromCodeblockCustomizer(editor);
+      this.showBoxAtCursor(view);
+      // Obsidian can set the cursor of the opened note after this event.
+      const { file } = view;
+      window.setTimeout(() => { if (view.file === file) this.showBoxAtCursor(view); }, 50);
     }));
 
     this.registerDomEvent(document, "contextmenu", event => this.readingViewMenu(event));
 
     this.addSettingTab(new CopyBoxSettingTab(this));
+  }
+
+  // A note that starts with a box opens with the cursor on it, which shows the code of the box.
+  private showBoxAtCursor({ editor, contentEl }: MarkdownView): void {
+    const element = contentEl.querySelector<HTMLElement>(".cm-editor");
+    const view = element && EditorView.findFromDOM(element);
+    if (!view || !view.state.field(editorLivePreviewField, false)) return;
+    const position = positionPastBox(editor);
+    // Without scrolling: the top of the note stays in view.
+    if (position) view.dispatch({ selection: { anchor: editor.posToOffset(position) } });
   }
 
   private queueClosingRepair(update: ViewUpdate): void {

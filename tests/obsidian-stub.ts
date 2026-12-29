@@ -17,6 +17,13 @@ export class MarkdownRenderChild extends Component {
   constructor(readonly containerEl: HTMLElement) { super(); }
 }
 export class MarkdownView {}
+export class Modal {}
+export class Menu {}
+export class Plugin {}
+export class PluginSettingTab {}
+export class Setting {}
+export const editorInfoField = {};
+export const editorLivePreviewField = {};
 export function setIcon(element: HTMLElement, icon: string): void {
   element.innerHTML = '<svg data-icon="' + icon + '"></svg>';
 }
