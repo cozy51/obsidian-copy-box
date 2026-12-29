@@ -606,15 +606,22 @@ textarea.copy-box-editor {
   }
 }
 
-/* Settings preview stays in view while the settings below it scroll. */
+/* A color chosen for callouts, also for themes that style each type on its own.
+   Nested callouts carry the class themselves. */
+body .callout.copy-box-callout-colored[data-callout] {
+  background-color: color-mix(in srgb, var(--copy-box-callout-color) 10%, transparent);
+}
+
+body .callout.copy-box-callout-colored[data-callout] > .callout-title,
+body .callout.copy-box-callout-colored[data-callout] > .callout-title > :is(.callout-icon, .callout-title-inner, .callout-fold) {
+  color: var(--copy-box-callout-color);
+}
+
+/* Settings preview: scrolls away with the settings, so it never covers them. */
 .copy-box-settings-preview {
-  position: sticky;
-  inset-block-start: 0;
-  z-index: 2;
   margin-block-end: 8px;
   padding-block: 8px;
   border-block-end: 1px solid var(--background-modifier-border);
-  background-color: var(--background-primary);
 }
 
 .copy-box-settings-preview-label {

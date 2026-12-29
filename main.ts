@@ -1767,7 +1767,7 @@ class CopyBoxSettingTab extends PluginSettingTab {
     this.releasePreview();
     containerEl.empty();
 
-    // A real box that follows every change, kept in view while the settings scroll.
+    // A real box that follows every change.
     const previewHost = containerEl.createDiv({ cls: "copy-box-settings-preview" });
     previewHost.createDiv({ cls: "copy-box-settings-preview-label", text: "プレビュー" });
     this.preview = new CopyBoxRender(previewHost.createDiv(), this.plugin, PREVIEW_TEXT, " indent=0" + titleOptions("📁 サンプルのタイトル"), "", 0);
@@ -1876,7 +1876,19 @@ class CopyBoxSettingTab extends PluginSettingTab {
         slider.setLimits(0, 100, 1).setValue(this.plugin.settings.collapseLines).setDynamicTooltip()
           .onChange(value => this.plugin.updateSetting("collapseLines", value)));
 
+    this.addCalloutColorSettings();
     this.addCalloutSettings();
+  }
+
+  private addCalloutColorSettings(): void {
+    const { containerEl, plugin } = this;
+    new Setting(containerEl).setName("コールアウトの色").setHeading();
+    this.addColorSetting("calloutColor", "コールアウトの色",
+      "タイトルとアイコンをこの色に、背景をこの色の薄い色にします。コピー機能がオフでも適用されます。");
+    new Setting(containerEl).setName("色を変える種類")
+      .setDesc("カンマまたは「、」で区切ります。例えば note とすると、note だけ色を変えます。空欄ならすべてが対象です。")
+      .addText(input => input.setPlaceholder("すべて").setValue(plugin.settings.calloutColorTypes)
+        .onChange(value => plugin.updateSetting("calloutColorTypes", value)));
   }
 
   private addCalloutSettings(): void {
@@ -1923,7 +1935,7 @@ class CopyBoxSettingTab extends PluginSettingTab {
         .onChange(value => plugin.updateSetting("calloutTypes", value)));
   }
 
-  private addColorSetting(key: BoxColorSetting, name: string, description = "色見本をクリックして色を選びます。"): void {
+  private addColorSetting(key: BoxColorSetting | "calloutColor", name: string, description = "色見本をクリックして色を選びます。"): void {
     const setting = new Setting(this.containerEl).setName(name).setDesc(description);
     let picker: ColorComponent;
     let reset: ButtonComponent;
@@ -1936,7 +1948,8 @@ class CopyBoxSettingTab extends PluginSettingTab {
       });
       setting.controlEl.querySelector('input[type="color"]')?.setAttribute("aria-label", name);
     }).addButton(button => {
-      reset = button.setButtonText("既定に戻す").setTooltip(name + "をプリセット・テーマの色に戻す")
+      reset = button.setButtonText("既定に戻す")
+        .setTooltip(name + (key === "calloutColor" ? "をテーマの色に戻す" : "をプリセット・テーマの色に戻す"))
         .setDisabled(!this.plugin.settings[key]).onClick(() => {
           this.plugin.updateSetting(key, "");
           updatingSwatch = true;
@@ -1947,12 +1960,24 @@ class CopyBoxSettingTab extends PluginSettingTab {
     });
   }
 
-  private readSwatchColor(key: BoxColorSetting): RGB {
-    const doc = this.containerEl.ownerDocument;
-    const sample = this.containerEl.createDiv({ cls: "copy-box", attr: { hidden: "" } });
-    applyBoxStyle(sample, this.plugin.settings);
-    const color = doc.defaultView?.getComputedStyle(sample).getPropertyValue(COLOR_VARIABLES[key][1]).trim();
+  // The color in use now: the setting, or the preset or theme color it falls back to.
+  private currentColor(key: BoxColorSetting | "calloutColor"): string | undefined {
+    if (key === "calloutColor" && this.plugin.settings.calloutColor) return this.plugin.settings.calloutColor;
+    const isCallout = key === "calloutColor";
+    const sample = this.containerEl.createDiv({
+      cls: isCallout ? "callout" : "copy-box", attr: { hidden: "", ...isCallout && { "data-callout": "note" } },
+    });
+    if (!isCallout) applyBoxStyle(sample, this.plugin.settings);
+    const color = this.containerEl.ownerDocument.defaultView?.getComputedStyle(sample)
+      .getPropertyValue(isCallout ? "--callout-color" : COLOR_VARIABLES[key][1]).trim();
     sample.remove();
+    // Older themes still give the callout color as "r, g, b".
+    return color && /^\d/.test(color) ? "rgb(" + color + ")" : color;
+  }
+
+  private readSwatchColor(key: BoxColorSetting | "calloutColor"): RGB {
+    const doc = this.containerEl.ownerDocument;
+    const color = this.currentColor(key);
 
     // A native color picker takes RGB. Resolve existing CSS colors in the current theme.
     const canvas = doc.createElement("canvas");

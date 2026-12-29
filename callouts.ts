@@ -22,6 +22,10 @@ export interface CalloutSettings {
   calloutTypeFilter: CalloutTypeFilter;
   // Comma-separated, as typed.
   calloutTypes: string;
+  // Empty keeps the theme color of each type.
+  calloutColor: string;
+  // Comma-separated types that use the color. Empty means all.
+  calloutColorTypes: string;
 }
 
 export const CALLOUT_DEFAULTS: CalloutSettings = {
@@ -33,6 +37,8 @@ export const CALLOUT_DEFAULTS: CalloutSettings = {
   calloutNotice: true,
   calloutTypeFilter: "all",
   calloutTypes: "",
+  calloutColor: "",
+  calloutColorTypes: "",
 };
 
 export const CALLOUT_FORMATS: Record<CalloutFormat, string> = {
@@ -83,6 +89,7 @@ class CalloutCopyControl extends MarkdownRenderChild {
 
   onunload(): void {
     this.removeButton();
+    this.setColor("");
     if (this.owner.controls.get(this.callout) === this) this.owner.controls.delete(this.callout);
   }
 
@@ -92,10 +99,23 @@ class CalloutCopyControl extends MarkdownRenderChild {
     this.button = this.controls = null;
   }
 
+  // Obsidian and themes read --callout-color; styles.css covers themes that expect another format.
+  private setColor(color: string): void {
+    const { classList, style } = this.callout;
+    if (!color && !classList.contains("copy-box-callout-colored")) return;
+    classList.toggle("copy-box-callout-colored", Boolean(color));
+    for (const name of ["--callout-color", "--copy-box-callout-color"]) {
+      if (color) style.setProperty(name, color);
+      else style.removeProperty(name);
+    }
+  }
+
   applySettings(): void {
     const { settings } = this.owner.plugin;
+    const type = this.callout.dataset.callout ?? "";
+    this.setColor(this.owner.colorEnabled(type) ? settings.calloutColor : "");
     if (!settings.calloutEnabled || settings.calloutVisibility === "hidden" ||
-      !this.owner.typeEnabled(this.callout.dataset.callout ?? "")) {
+      !this.owner.typeEnabled(type)) {
       this.removeButton();
       return;
     }
@@ -191,18 +211,26 @@ export class CalloutCopy {
   readonly controls = new Map<HTMLElement, CalloutCopyControl>();
   // Buttons added outside the post processor. No view unloads them, so they are dropped here.
   private readonly adopted = new Set<CalloutCopyControl>();
-  private types = new Set<string>();
-  private parsedTypes = "";
+  private readonly parsedTypes = new Map<"calloutTypes" | "calloutColorTypes", { value: string; types: Set<string> }>();
 
   constructor(readonly plugin: CopyBoxPlugin) {}
 
   typeEnabled(type: string): boolean {
-    const { calloutTypes, calloutTypeFilter } = this.plugin.settings;
-    if (this.parsedTypes !== calloutTypes) {
-      this.parsedTypes = calloutTypes;
-      this.types = parseCalloutTypes(calloutTypes);
+    return calloutTypeEnabled(type, this.plugin.settings.calloutTypeFilter, this.typesOf("calloutTypes"));
+  }
+
+  colorEnabled(type: string): boolean {
+    return calloutTypeEnabled(type, "include", this.typesOf("calloutColorTypes"));
+  }
+
+  private typesOf(key: "calloutTypes" | "calloutColorTypes"): Set<string> {
+    const value = this.plugin.settings[key];
+    let parsed = this.parsedTypes.get(key);
+    if (parsed?.value !== value) {
+      parsed = { value, types: parseCalloutTypes(value) };
+      this.parsedTypes.set(key, parsed);
     }
-    return calloutTypeEnabled(type, calloutTypeFilter, this.types);
+    return parsed.types;
   }
 
   copyBoxText(element: Element): string | undefined {

@@ -99,6 +99,23 @@ test("settings decide on the check mark, the notice, the text and the visibility
   assert.equal(buttons()[0].closest<HTMLElement>(".callout")?.dataset.callout, "tip");
 });
 
+test("colors the chosen callout types, even without copy buttons, and restores them", () => {
+  callouts.process(root, context);
+  const colors = () => Array.from(root.querySelectorAll<HTMLElement>(".callout"))
+    .map(element => element.style.getPropertyValue("--callout-color"));
+  assert.deepEqual(colors(), ["", ""]);
+  Object.assign(settings, { calloutColor: "#b98450", calloutEnabled: false });
+  callouts.applySettings();
+  assert.deepEqual(colors(), ["#b98450", "#b98450"]);
+  settings.calloutColorTypes = "hint";
+  callouts.applySettings();
+  assert.deepEqual(colors(), ["", "#b98450"]);
+  settings.calloutColor = "";
+  callouts.applySettings();
+  assert.deepEqual(colors(), ["", ""]);
+  assert.equal(root.querySelector(".copy-box-callout-colored"), null);
+});
+
 test("reports a failed copy and an empty body", async () => {
   callouts.process(root, context);
   Object.defineProperty(dom.window.navigator, "clipboard",

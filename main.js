@@ -4572,7 +4572,9 @@ var CALLOUT_DEFAULTS = {
   calloutCheckmark: true,
   calloutNotice: true,
   calloutTypeFilter: "all",
-  calloutTypes: ""
+  calloutTypes: "",
+  calloutColor: "",
+  calloutColorTypes: ""
 };
 var CALLOUT_FORMATS = {
   "body": "\u672C\u6587\u306E\u307F",
@@ -4611,6 +4613,7 @@ var CalloutCopyControl = class extends import_obsidian2.MarkdownRenderChild {
   }
   onunload() {
     this.removeButton();
+    this.setColor("");
     if (this.owner.controls.get(this.callout) === this) this.owner.controls.delete(this.callout);
   }
   removeButton() {
@@ -4618,9 +4621,21 @@ var CalloutCopyControl = class extends import_obsidian2.MarkdownRenderChild {
     this.controls?.remove();
     this.button = this.controls = null;
   }
+  // Obsidian and themes read --callout-color; styles.css covers themes that expect another format.
+  setColor(color) {
+    const { classList, style } = this.callout;
+    if (!color && !classList.contains("copy-box-callout-colored")) return;
+    classList.toggle("copy-box-callout-colored", Boolean(color));
+    for (const name2 of ["--callout-color", "--copy-box-callout-color"]) {
+      if (color) style.setProperty(name2, color);
+      else style.removeProperty(name2);
+    }
+  }
   applySettings() {
     const { settings } = this.owner.plugin;
-    if (!settings.calloutEnabled || settings.calloutVisibility === "hidden" || !this.owner.typeEnabled(this.callout.dataset.callout ?? "")) {
+    const type = this.callout.dataset.callout ?? "";
+    this.setColor(this.owner.colorEnabled(type) ? settings.calloutColor : "");
+    if (!settings.calloutEnabled || settings.calloutVisibility === "hidden" || !this.owner.typeEnabled(type)) {
       this.removeButton();
       return;
     }
@@ -4706,16 +4721,22 @@ var CalloutCopy = class {
     this.controls = /* @__PURE__ */ new Map();
     // Buttons added outside the post processor. No view unloads them, so they are dropped here.
     this.adopted = /* @__PURE__ */ new Set();
-    this.types = /* @__PURE__ */ new Set();
-    this.parsedTypes = "";
+    this.parsedTypes = /* @__PURE__ */ new Map();
   }
   typeEnabled(type) {
-    const { calloutTypes, calloutTypeFilter } = this.plugin.settings;
-    if (this.parsedTypes !== calloutTypes) {
-      this.parsedTypes = calloutTypes;
-      this.types = parseCalloutTypes(calloutTypes);
+    return calloutTypeEnabled(type, this.plugin.settings.calloutTypeFilter, this.typesOf("calloutTypes"));
+  }
+  colorEnabled(type) {
+    return calloutTypeEnabled(type, "include", this.typesOf("calloutColorTypes"));
+  }
+  typesOf(key) {
+    const value = this.plugin.settings[key];
+    let parsed = this.parsedTypes.get(key);
+    if (parsed?.value !== value) {
+      parsed = { value, types: parseCalloutTypes(value) };
+      this.parsedTypes.set(key, parsed);
     }
-    return calloutTypeEnabled(type, calloutTypeFilter, this.types);
+    return parsed.types;
   }
   copyBoxText(element) {
     if (!element.classList.contains("block-language-copybox")) return void 0;
@@ -6245,7 +6266,18 @@ var CopyBoxSettingTab = class extends import_obsidian3.PluginSettingTab {
     new import_obsidian3.Setting(containerEl).setName("\u5206\u5272\u30B3\u30D4\u30FC\u306E\u533A\u5207\u308A\u8A18\u53F7").setDesc("\u672C\u6587\u306E\u884C\u3092\u3053\u306E\u8A18\u53F7\u3067\u533A\u5207\u308B\u3068\u3001\u533A\u5207\u3063\u305F\u90E8\u5206\u3054\u3068\u306B\u30AF\u30EA\u30C3\u30AF\u3067\u30B3\u30D4\u30FC\u3067\u304D\u307E\u3059\u3002\u30B3\u30D4\u30FC\u30DC\u30BF\u30F3\u3067\u306F\u533A\u5207\u308A\u8A18\u53F7\uFF08\u524D\u5F8C\u306E\u7A7A\u767D\u3092\u542B\u3080\uFF09\u3092\u9664\u3044\u305F\u5168\u4F53\u3092\u30B3\u30D4\u30FC\u3057\u307E\u3059\u3002\u7A7A\u6B04\u3067\u5206\u5272\u3057\u307E\u305B\u3093\u3002").addText((input) => input.setPlaceholder("\u5206\u5272\u3057\u306A\u3044").setValue(this.plugin.settings.separator).onChange((value) => this.plugin.updateSetting("separator", value.trim())));
     new import_obsidian3.Setting(containerEl).setName("Markdown \u306E\u4E00\u90E8\u3092\u8868\u793A\u306B\u53CD\u6620").setDesc("**\u592A\u5B57**\u3001`\u30B3\u30FC\u30C9`\u3001\u884C\u982D\u306E\u300C- \u300D\u306E\u7B87\u6761\u66F8\u304D\u3001\u300C# \u300D\u306E\u898B\u51FA\u3057\u3092\u8868\u793A\u306B\u53CD\u6620\u3057\u307E\u3059\u3002\\ \u3084\u5358\u72EC\u306E * _ \u306F\u305D\u306E\u307E\u307E\u8868\u793A\u3057\u307E\u3059\u3002\u30B3\u30D4\u30FC\u3059\u308B\u5185\u5BB9\u306F\u66F8\u3044\u305F\u3068\u304A\u308A\u306E\u30C6\u30AD\u30B9\u30C8\u3067\u3059\u3002").addToggle((toggle) => toggle.setValue(this.plugin.settings.markdown).onChange((value) => this.plugin.updateSetting("markdown", value)));
     new import_obsidian3.Setting(containerEl).setName("\u9577\u3044\u30DC\u30C3\u30AF\u30B9\u3092\u6298\u308A\u305F\u305F\u3080\u884C\u6570").setDesc("\u3053\u306E\u884C\u6570\u3092\u8D85\u3048\u308B\u30DC\u30C3\u30AF\u30B9\u306F\u5148\u982D\u3060\u3051\u3092\u8868\u793A\u3057\u3001\u300C\u3059\u3079\u3066\u8868\u793A\u300D\u3067\u5C55\u958B\u3057\u307E\u3059\u30020 \u3067\u6298\u308A\u305F\u305F\u307F\u307E\u305B\u3093\u3002").addSlider((slider) => slider.setLimits(0, 100, 1).setValue(this.plugin.settings.collapseLines).setDynamicTooltip().onChange((value) => this.plugin.updateSetting("collapseLines", value)));
+    this.addCalloutColorSettings();
     this.addCalloutSettings();
+  }
+  addCalloutColorSettings() {
+    const { containerEl, plugin } = this;
+    new import_obsidian3.Setting(containerEl).setName("\u30B3\u30FC\u30EB\u30A2\u30A6\u30C8\u306E\u8272").setHeading();
+    this.addColorSetting(
+      "calloutColor",
+      "\u30B3\u30FC\u30EB\u30A2\u30A6\u30C8\u306E\u8272",
+      "\u30BF\u30A4\u30C8\u30EB\u3068\u30A2\u30A4\u30B3\u30F3\u3092\u3053\u306E\u8272\u306B\u3001\u80CC\u666F\u3092\u3053\u306E\u8272\u306E\u8584\u3044\u8272\u306B\u3057\u307E\u3059\u3002\u30B3\u30D4\u30FC\u6A5F\u80FD\u304C\u30AA\u30D5\u3067\u3082\u9069\u7528\u3055\u308C\u307E\u3059\u3002"
+    );
+    new import_obsidian3.Setting(containerEl).setName("\u8272\u3092\u5909\u3048\u308B\u7A2E\u985E").setDesc("\u30AB\u30F3\u30DE\u307E\u305F\u306F\u300C\u3001\u300D\u3067\u533A\u5207\u308A\u307E\u3059\u3002\u4F8B\u3048\u3070 note \u3068\u3059\u308B\u3068\u3001note \u3060\u3051\u8272\u3092\u5909\u3048\u307E\u3059\u3002\u7A7A\u6B04\u306A\u3089\u3059\u3079\u3066\u304C\u5BFE\u8C61\u3067\u3059\u3002").addText((input) => input.setPlaceholder("\u3059\u3079\u3066").setValue(plugin.settings.calloutColorTypes).onChange((value) => plugin.updateSetting("calloutColorTypes", value)));
   }
   addCalloutSettings() {
     const { containerEl, plugin } = this;
@@ -6275,7 +6307,7 @@ var CopyBoxSettingTab = class extends import_obsidian3.PluginSettingTab {
       });
       setting.controlEl.querySelector('input[type="color"]')?.setAttribute("aria-label", name2);
     }).addButton((button) => {
-      reset = button.setButtonText("\u65E2\u5B9A\u306B\u623B\u3059").setTooltip(name2 + "\u3092\u30D7\u30EA\u30BB\u30C3\u30C8\u30FB\u30C6\u30FC\u30DE\u306E\u8272\u306B\u623B\u3059").setDisabled(!this.plugin.settings[key]).onClick(() => {
+      reset = button.setButtonText("\u65E2\u5B9A\u306B\u623B\u3059").setTooltip(name2 + (key === "calloutColor" ? "\u3092\u30C6\u30FC\u30DE\u306E\u8272\u306B\u623B\u3059" : "\u3092\u30D7\u30EA\u30BB\u30C3\u30C8\u30FB\u30C6\u30FC\u30DE\u306E\u8272\u306B\u623B\u3059")).setDisabled(!this.plugin.settings[key]).onClick(() => {
         this.plugin.updateSetting(key, "");
         updatingSwatch = true;
         picker.setValueRgb(this.readSwatchColor(key));
@@ -6284,12 +6316,22 @@ var CopyBoxSettingTab = class extends import_obsidian3.PluginSettingTab {
       });
     });
   }
+  // The color in use now: the setting, or the preset or theme color it falls back to.
+  currentColor(key) {
+    if (key === "calloutColor" && this.plugin.settings.calloutColor) return this.plugin.settings.calloutColor;
+    const isCallout = key === "calloutColor";
+    const sample = this.containerEl.createDiv({
+      cls: isCallout ? "callout" : "copy-box",
+      attr: { hidden: "", ...isCallout && { "data-callout": "note" } }
+    });
+    if (!isCallout) applyBoxStyle(sample, this.plugin.settings);
+    const color = this.containerEl.ownerDocument.defaultView?.getComputedStyle(sample).getPropertyValue(isCallout ? "--callout-color" : COLOR_VARIABLES[key][1]).trim();
+    sample.remove();
+    return color && /^\d/.test(color) ? "rgb(" + color + ")" : color;
+  }
   readSwatchColor(key) {
     const doc = this.containerEl.ownerDocument;
-    const sample = this.containerEl.createDiv({ cls: "copy-box", attr: { hidden: "" } });
-    applyBoxStyle(sample, this.plugin.settings);
-    const color = doc.defaultView?.getComputedStyle(sample).getPropertyValue(COLOR_VARIABLES[key][1]).trim();
-    sample.remove();
+    const color = this.currentColor(key);
     const canvas = doc.createElement("canvas");
     canvas.width = canvas.height = 1;
     const context = canvas.getContext("2d");
