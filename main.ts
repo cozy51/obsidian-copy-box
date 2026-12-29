@@ -21,15 +21,21 @@ import {
   PluginSettingTab,
   type RGB,
   Setting,
-  setIcon,
   setTooltip,
 } from "obsidian";
+import type { CalloutFormat, CalloutTypeFilter } from "./callout-source";
+import {
+  CALLOUT_DEFAULTS, CALLOUT_FORMATS, type CalloutButtonStyle, type CalloutButtonVisibility, CalloutCopy,
+  type CalloutSettings,
+} from "./callouts";
+import { CopyButton, createIconButton, writeClipboard } from "./copy-button";
+import { columns, LINE_ENDING, stripIndent } from "./markdown-text";
 
 type DesignPreset = "classic" | "modern-blue" | "modern-purple" | "light-brown" | "ivory" | "minimal" | "custom";
 type Palette = Exclude<DesignPreset, "custom">;
 type ShadowLevel = "none" | "weak" | "medium" | "strong";
 
-interface CopyBoxSettings {
+interface CopyBoxSettings extends CalloutSettings {
   preset: DesignPreset;
   // The preset whose theme-aware colors apply where a color setting is empty.
   palette: Palette;
@@ -90,6 +96,7 @@ const DEFAULTS: CopyBoxSettings = {
   accentEndColor: "",
   accentWidth: 3,
   shadow: "weak",
+  ...CALLOUT_DEFAULTS,
 };
 
 const CLEARED_COLORS = {
@@ -173,7 +180,6 @@ function migrateSettings(saved: Partial<CopyBoxSettings> | null): CopyBoxSetting
   };
 }
 
-const LINE_ENDING = /\r\n|\r|\n/g;
 const LIST_START = /^([ \t]*)(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
 const FENCE_START = /^((?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*)(`{3,}|~{3,})[ \t]*copybox(?=[ \t]|$)(.*)$/;
 // Full-width or no-break spaces, or a closing fence indented too far for its
@@ -184,6 +190,7 @@ const INDENT_ATTRIBUTE = /([ \t]+)indent=(\d+)(?=[ \t]|$)/;
 // Its language exclusion setting cannot match a fence that starts on a list item line.
 const EXCLUDE_FLAG = /(?:^|[ \t])exclude(?=[ \t]|$)/i;
 const CODEBLOCK_CUSTOMIZER = "codeblock-customizer";
+const CALLOUT_COPY_BUTTONS = "callout-copy-buttons";
 const MAX_INDENT = 99;
 // A box without indent= in its opening fence sits one level in, like a new box by default.
 const OMITTED_INDENT = 1;
@@ -235,24 +242,6 @@ interface CopyBoxFence {
 }
 
 let parsedMarkdown: { text: string; bodyStart: number; tree: ReturnType<typeof parser.parse> } | undefined;
-
-function columns(text: string): number {
-  let width = 0;
-  for (const char of text) {
-    width += char === "\t" ? 4 - (width % 4) : 1;
-  }
-  return width;
-}
-
-function stripIndent(line: string, width: number): string {
-  let index = 0;
-  let consumed = 0;
-  while (consumed < width && (line[index] === " " || line[index] === "\t")) {
-    consumed += line[index] === "\t" ? 4 - (consumed % 4) : 1;
-    index++;
-  }
-  return " ".repeat(Math.max(0, consumed - width)) + line.slice(index);
-}
 
 function encodeLineEndings(text: string): { lines: string[]; info: string } {
   const endings = text.match(LINE_ENDING) ?? [];
@@ -1057,12 +1046,11 @@ class CopyBoxDeleteModal extends Modal {
 
 class CopyBoxRender extends MarkdownRenderChild {
   private box!: HTMLDivElement;
-  private button!: HTMLButtonElement;
+  private button!: CopyButton;
   private title!: HTMLDivElement;
   private content!: HTMLDivElement;
   private expandButtons: HTMLButtonElement[] = [];
   private expanded = false;
-  private copiedTimer = 0;
   private renderedKey: string | null = null;
 
   constructor(
@@ -1092,16 +1080,9 @@ class CopyBoxRender extends MarkdownRenderChild {
     // Controls from left to right: copy, more. Editing is in the more menu, away from copy. Only boxes from a note can change it.
     const controls = header.createDiv({ cls: "copy-box-controls" });
     const editable = this.live || this.sourceLine !== undefined;
-    const control = (cls: string, icon: string, label: string) => {
-      const button = controls.createEl("button", { cls: "copy-box-button " + cls, attr: { type: "button" } });
-      setIcon(button, icon);
-      button.setAttribute("aria-label", label);
-      setTooltip(button, label);
-      return button;
-    };
-    this.button = control("copy-box-copy-button", "copy", "テキストをコピー");
+    this.button = new CopyButton(controls, "copy-box-copy-button", "テキストをコピー");
     if (editable) {
-      const more = control("copy-box-menu-button", "more-horizontal", "ボックスの操作");
+      const more = createIconButton(controls, "copy-box-menu-button", "more-horizontal", "ボックスの操作");
       const showMenu = (event: MouseEvent) => {
         event.preventDefault();
         event.stopPropagation();
@@ -1137,7 +1118,7 @@ class CopyBoxRender extends MarkdownRenderChild {
       this.register(() => observer.disconnect());
     }
 
-    this.registerDomEvent(this.button, "click", event => {
+    this.registerDomEvent(this.button.el, "click", event => {
       event.stopPropagation();
       void this.copy();
     });
@@ -1177,7 +1158,7 @@ class CopyBoxRender extends MarkdownRenderChild {
   }
 
   onunload(): void {
-    if (this.copiedTimer) this.box.ownerDocument.defaultView?.clearTimeout(this.copiedTimer);
+    this.button?.dispose();
     this.plugin.rendered.delete(this);
     this.box?.remove();
   }
@@ -1292,51 +1273,28 @@ class CopyBoxRender extends MarkdownRenderChild {
   }
 
   private async copyPart(segment: HTMLElement, part: string): Promise<void> {
-    try {
-      const clipboard = this.box.ownerDocument.defaultView?.navigator.clipboard;
-      if (!clipboard) throw new Error("Clipboard unavailable");
-      await clipboard.writeText(part);
-      segment.removeClass("copy-box-part-copied");
-      void segment.offsetWidth;
-      segment.addClass("copy-box-part-copied");
-      new Notice("コピーしました: " + part);
-    } catch {
-      new Notice("コピーできませんでした。クリップボードへのアクセスを確認してください。");
-    }
+    if (!await writeClipboard(this.box, part)) return;
+    segment.removeClass("copy-box-part-copied");
+    void segment.offsetWidth;
+    segment.addClass("copy-box-part-copied");
+    new Notice("コピーしました: " + part);
   }
 
-  // Show a check mark on the copy button for a moment.
-  private showCopied(): void {
-    const view = this.box.ownerDocument.defaultView;
-    if (!view) return;
-    if (this.copiedTimer) view.clearTimeout(this.copiedTimer);
-    setIcon(this.button, "check");
-    this.button.addClass("copy-box-copied");
-    this.button.setAttribute("aria-label", "コピーしました");
-    this.copiedTimer = view.setTimeout(() => {
-      this.copiedTimer = 0;
-      setIcon(this.button, "copy");
-      this.button.removeClass("copy-box-copied");
-      this.button.setAttribute("aria-label", "テキストをコピー");
-    }, 1500);
+  get copyText(): string {
+    return restoreLineEndings(joinParts(this.text, this.plugin.settings.separator), this.info);
   }
 
   private async copy(): Promise<void> {
-    try {
-      const clipboard = this.box.ownerDocument.defaultView?.navigator.clipboard;
-      if (!clipboard) throw new Error("Clipboard unavailable");
-      await clipboard.writeText(restoreLineEndings(joinParts(this.text, this.plugin.settings.separator), this.info));
-      this.showCopied();
-      new Notice("コピーしました");
-    } catch {
-      new Notice("コピーできませんでした。クリップボードへのアクセスを確認してください。");
-    }
+    if (!await writeClipboard(this.box, this.copyText)) return;
+    this.button.showCopied();
+    new Notice("コピーしました");
   }
 }
 
 export default class CopyBoxPlugin extends Plugin {
   settings: CopyBoxSettings = { ...DEFAULTS };
   readonly rendered = new Set<CopyBoxRender>();
+  private readonly callouts = new CalloutCopy(this);
   private readonly previewOptions = new Map<string, string>();
   private readonly sections = new WeakMap<HTMLElement, MarkdownPostProcessorContext>();
   private saveQueue = Promise.resolve();
@@ -1392,6 +1350,11 @@ export default class CopyBoxPlugin extends Plugin {
       }
       this.render(context, container, source, opening?.[3] ?? "", 0, undefined, true);
     });
+
+    this.registerMarkdownPostProcessor((root, context) => this.callouts.process(root, context));
+    // At startup, notes open after the plugins load and need no second look.
+    if (this.app.workspace.layoutReady) this.callouts.attachToOpenViews();
+    this.register(() => this.callouts.unload());
 
     this.addCommand({
       id: "insert",
@@ -1508,9 +1471,18 @@ export default class CopyBoxPlugin extends Plugin {
     });
   }
 
-  private codeblockCustomizerEnabled(): boolean {
+  private pluginEnabled(id: string): boolean {
     const plugins = (this.app as unknown as { plugins?: { enabledPlugins?: Set<string> } }).plugins;
-    return plugins?.enabledPlugins?.has(CODEBLOCK_CUSTOMIZER) ?? false;
+    return plugins?.enabledPlugins?.has(id) ?? false;
+  }
+
+  private codeblockCustomizerEnabled(): boolean {
+    return this.pluginEnabled(CODEBLOCK_CUSTOMIZER);
+  }
+
+  // The original plugin adds buttons of its own to the same callouts.
+  calloutCopyButtonsEnabled(): boolean {
+    return this.pluginEnabled(CALLOUT_COPY_BUTTONS);
   }
 
   private insertBox(editor: Editor, text: string): void {
@@ -1548,6 +1520,7 @@ export default class CopyBoxPlugin extends Plugin {
 
   private saveSettings(): void {
     for (const box of this.rendered) box.applySettings();
+    this.callouts.applySettings();
     const snapshot = { ...this.settings };
     this.saveQueue = this.saveQueue.then(async () => {
       try {
@@ -1902,6 +1875,52 @@ class CopyBoxSettingTab extends PluginSettingTab {
       .addSlider(slider =>
         slider.setLimits(0, 100, 1).setValue(this.plugin.settings.collapseLines).setDynamicTooltip()
           .onChange(value => this.plugin.updateSetting("collapseLines", value)));
+
+    this.addCalloutSettings();
+  }
+
+  private addCalloutSettings(): void {
+    const { containerEl, plugin } = this;
+    const heading = new Setting(containerEl).setName("コールアウトのコピー").setHeading();
+    if (plugin.calloutCopyButtonsEnabled()) {
+      heading.setDesc("Callout Copy Buttons プラグインも有効になっています。" +
+        "ボタンが二重に表示されるため、どちらか一方を無効にしてください。");
+    }
+    new Setting(containerEl).setName("コールアウトのコピー機能")
+      .setDesc("コールアウトの右上にコピーボタンを表示します。入れ子のコールアウトにもそれぞれ表示します。")
+      .addToggle(toggle => toggle.setValue(plugin.settings.calloutEnabled)
+        .onChange(value => plugin.updateSetting("calloutEnabled", value)));
+    new Setting(containerEl).setName("コピー形式")
+      .setDesc("「本文のみ」「タイトルと本文」は > と [!種類] を除き、リンクや表などの書き方はそのままコピーします。" +
+        "「プレーンテキスト」は記法を除いた本文の文字だけをコピーします。")
+      .addDropdown(dropdown => dropdown.addOptions(CALLOUT_FORMATS).setValue(plugin.settings.calloutFormat)
+        .onChange(value => plugin.updateSetting("calloutFormat", value as CalloutFormat)));
+    new Setting(containerEl).setName("ボタンの表示方法")
+      .setDesc("「マウスホバー時のみ表示」でも、ホバーできない端末では常に表示します。")
+      .addDropdown(dropdown => dropdown.addOption("always", "常に表示").addOption("hover", "マウスホバー時のみ表示")
+        .addOption("hidden", "非表示").setValue(plugin.settings.calloutVisibility)
+        .onChange(value => plugin.updateSetting("calloutVisibility", value as CalloutButtonVisibility)));
+    new Setting(containerEl).setName("ボタンの内容").addDropdown(dropdown =>
+      dropdown.addOption("icon", "アイコンのみ").addOption("icon-text", "アイコン＋「コピー」の文字")
+        .setValue(plugin.settings.calloutButtonStyle)
+        .onChange(value => plugin.updateSetting("calloutButtonStyle", value as CalloutButtonStyle)));
+    new Setting(containerEl).setName("コピー成功時のチェックマーク")
+      .setDesc("コピーに成功すると、アイコンを約 1.5 秒間チェックマークに変えます。")
+      .addToggle(toggle => toggle.setValue(plugin.settings.calloutCheckmark)
+        .onChange(value => plugin.updateSetting("calloutCheckmark", value)));
+    new Setting(containerEl).setName("コピー完了通知")
+      .setDesc("コピーに成功すると「コピーしました」と通知します。オフにしても、失敗したときは通知します。")
+      .addToggle(toggle => toggle.setValue(plugin.settings.calloutNotice)
+        .onChange(value => plugin.updateSetting("calloutNotice", value)));
+    new Setting(containerEl).setName("対象コールアウトの種類").addDropdown(dropdown =>
+      dropdown.addOption("all", "すべて").addOption("include", "指定した種類のみ").addOption("exclude", "指定した種類を除く")
+        .setValue(plugin.settings.calloutTypeFilter)
+        .onChange(value => plugin.updateSetting("calloutTypeFilter", value as CalloutTypeFilter)));
+    new Setting(containerEl).setName("種類の指定")
+      .setDesc("カンマまたは「、」で区切ります。カスタムの種類も指定できます。" +
+        "tip と hint のような標準の別名は同じ種類として扱います。空欄ならすべてが対象です。")
+      .addText(input => input.setPlaceholder("note, tip, my-callout").setValue(plugin.settings.calloutTypes)
+        .onChange(value => plugin.updateSetting("calloutTypes", value)));
   }
 
   private addColorSetting(key: BoxColorSetting, name: string, description = "色見本をクリックして色を選びます。"): void {

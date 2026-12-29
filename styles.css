@@ -410,7 +410,7 @@
   margin-inline-start: var(--copy-box-control-extra, 0px);
 }
 
-.copy-box-controls > button.copy-box-button {
+:is(.copy-box-controls, .copy-box-callout-controls) > button.copy-box-button {
   display: grid;
   place-items: center;
   inline-size: var(--copy-box-control-size);
@@ -425,22 +425,22 @@
   transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
 }
 
-.copy-box-controls > button.copy-box-button:hover,
-.copy-box-controls > button.copy-box-button:focus-visible {
+:is(.copy-box-controls, .copy-box-callout-controls) > button.copy-box-button:hover,
+:is(.copy-box-controls, .copy-box-callout-controls) > button.copy-box-button:focus-visible {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
 }
 
-.copy-box-controls > button.copy-box-button:focus-visible {
+:is(.copy-box-controls, .copy-box-callout-controls) > button.copy-box-button:focus-visible {
   outline: 2px solid var(--interactive-accent);
   outline-offset: -2px;
 }
 
-.copy-box-controls > button.copy-box-button.copy-box-copied {
+:is(.copy-box-controls, .copy-box-callout-controls) > button.copy-box-button.copy-box-copied {
   color: var(--color-green, #2e9e5b);
 }
 
-.copy-box-controls > button.copy-box-button.copy-box-copied > svg {
+:is(.copy-box-controls, .copy-box-callout-controls) > button.copy-box-button.copy-box-copied > svg {
   animation: copy-box-copied 0.3s ease-out;
 }
 
@@ -456,11 +456,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .copy-box-controls > button.copy-box-button {
+  :is(.copy-box-controls, .copy-box-callout-controls) > button.copy-box-button {
     transition: none;
   }
 
-  .copy-box-controls > button.copy-box-button.copy-box-copied > svg {
+  :is(.copy-box-controls, .copy-box-callout-controls) > button.copy-box-button.copy-box-copied > svg {
     animation: none;
   }
 }
@@ -551,6 +551,58 @@ textarea.copy-box-editor {
 @media (hover: hover) and (pointer: fine) {
   .copy-box-hover-icon:not(:hover):not(:focus-within) .copy-box-controls {
     opacity: 0;
+  }
+}
+
+/* Callouts: the same button as a Copy Box, as the last item of the title row.
+   Being part of the row, it never covers the title or the fold icon. */
+.copy-box-callout-controls {
+  --copy-box-control-size: 24px;
+  display: flex;
+  flex: none;
+  align-self: flex-start;
+  margin-inline-start: auto;
+  /* Center on the first title line without making the row taller. */
+  block-size: 1lh;
+  align-items: center;
+  user-select: none;
+  transition: opacity 0.15s ease;
+}
+
+.copy-box-callout-controls > button.copy-box-button {
+  flex: none;
+}
+
+.copy-box-callout-controls > button.copy-box-button[data-text] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  inline-size: auto;
+  padding-inline: 6px;
+  font-size: var(--font-ui-smaller, 0.8em);
+  font-weight: var(--font-normal, 400);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.copy-box-callout-controls > button.copy-box-button[data-text]::after {
+  content: attr(data-text);
+}
+
+/* Live Preview shows its edit button in the corner of the outer callout: stay left of it. */
+.cm-callout > .markdown-rendered > .callout > .callout-title > .copy-box-callout-controls {
+  margin-inline-end: 28px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .callout:not(:hover) > .callout-title > .copy-box-callout-hover:not(:focus-within) {
+    opacity: 0;
+  }
+}
+
+@media print {
+  .copy-box-callout-controls {
+    display: none;
   }
 }
 
