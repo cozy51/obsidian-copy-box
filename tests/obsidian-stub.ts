@@ -1,4 +1,6 @@
 // The small part of the Obsidian API that the tested modules use, on top of jsdom.
+import { StateField } from "@codemirror/state";
+
 interface ElementOptions { cls?: string; text?: string; attr?: Record<string, string> }
 
 export const notices: string[] = [];
@@ -19,11 +21,11 @@ export class MarkdownRenderChild extends Component {
 export class MarkdownView {}
 export class Modal {}
 export class Menu {}
-export class Plugin {}
+export class Plugin { constructor(readonly app: unknown) {} }
 export class PluginSettingTab {}
 export class Setting {}
-export const editorInfoField = {};
-export const editorLivePreviewField = {};
+export const editorInfoField = StateField.define<unknown>({ create: () => null, update: value => value });
+export const editorLivePreviewField = StateField.define<boolean>({ create: () => true, update: value => value });
 export function setIcon(element: HTMLElement, icon: string): void {
   element.innerHTML = '<svg data-icon="' + icon + '"></svg>';
 }
