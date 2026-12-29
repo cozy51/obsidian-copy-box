@@ -23,6 +23,7 @@ import {
   type RGB,
   Setting,
   setTooltip,
+  type TFile,
 } from "obsidian";
 import type { CalloutFormat, CalloutTypeFilter } from "./callout-source";
 import {
@@ -193,6 +194,8 @@ const EXCLUDE_FLAG = /(?:^|[ \t])exclude(?=[ \t]|$)/i;
 const CODEBLOCK_CUSTOMIZER = "codeblock-customizer";
 const CALLOUT_COPY_BUTTONS = "callout-copy-buttons";
 const MAX_INDENT = 99;
+// How long a note can take to load its text and cursor after it opens, in milliseconds.
+const OPENING_TIME = 2000;
 // A box without indent= in its opening fence sits one level in, like a new box by default.
 const OMITTED_INDENT = 1;
 
@@ -460,13 +463,15 @@ function findCopyBoxFence(editor: Editor, wholeSelection: boolean): CopyBoxFence
   return box;
 }
 
-// Where to put a cursor that sits right before a box, so that Live Preview shows the box and not its code.
+// Where to put a cursor that is in a box or right before it, so that Live Preview shows the box and not its code.
 // Null when the cursor is elsewhere, or when no line follows the box.
 export function positionPastBox(editor: Editor): EditorPosition | null {
   if (editor.somethingSelected()) return null;
   const cursor = editor.getCursor();
   let box = findCopyBoxFence(editor, false);
-  if (!box || cursor.line !== box.opening.line || cursor.ch > box.opening.ch) return null;
+  // The end of the closing fence already counts as outside the box in Markdown, but still shows the code.
+  if (!box && cursor.ch > 0) box = copyBoxFenceAt(editor, { line: cursor.line, ch: cursor.ch - 1 });
+  if (!box) return null;
   while (box) {
     const line: number = box.closing.line + 1;
     if (line >= editor.lineCount()) return null;
@@ -1316,6 +1321,9 @@ export default class CopyBoxPlugin extends Plugin {
   private readonly previewOptions = new Map<string, string>();
   private readonly sections = new WeakMap<HTMLElement, MarkdownPostProcessorContext>();
   private saveQueue = Promise.resolve();
+  // The note that each view last opened.
+  private readonly openedFiles = new WeakMap<MarkdownView, TFile>();
+  private stopOpening?: () => void;
 
   async onload(): Promise<void> {
     this.settings = migrateSettings(await this.loadData() as Partial<CopyBoxSettings> | null);
@@ -1453,7 +1461,8 @@ export default class CopyBoxPlugin extends Plugin {
     }));
 
     // Repair notes that were broken before they were opened.
-    this.registerEvent(this.app.workspace.on("file-open", () => {
+    this.registerEvent(this.app.workspace.on("file-open", file => {
+      if (file) this.showBoxesOnOpen(file);
       const view = this.app.workspace.getActiveViewOfType(MarkdownView);
       if (!view) return;
       const editor = view.editor;
@@ -1463,25 +1472,62 @@ export default class CopyBoxPlugin extends Plugin {
       }
       if (lines.length) repairClosingFences(editor, lines);
       if (this.codeblockCustomizerEnabled()) excludeFromCodeblockCustomizer(editor);
-      this.showBoxAtCursor(view);
-      // Obsidian can set the cursor of the opened note after this event.
-      const { file } = view;
-      window.setTimeout(() => { if (view.file === file) this.showBoxAtCursor(view); }, 50);
     }));
+    this.register(() => this.stopOpening?.());
 
     this.registerDomEvent(document, "contextmenu", event => this.readingViewMenu(event));
 
     this.addSettingTab(new CopyBoxSettingTab(this));
   }
 
-  // A note that starts with a box opens with the cursor on it, which shows the code of the box.
-  private showBoxAtCursor({ editor, contentEl }: MarkdownView): void {
-    const element = contentEl.querySelector<HTMLElement>(".cm-editor");
-    const view = element && EditorView.findFromDOM(element);
-    if (!view || !view.state.field(editorLivePreviewField, false)) return;
-    const position = positionPastBox(editor);
-    // Without scrolling: the top of the note stays in view.
-    if (position) view.dispatch({ selection: { anchor: editor.posToOffset(position) } });
+  // A note can open with the cursor in a box, which shows the code of the box. Obsidian and other
+  // plugins can load the text and set the cursor well after the event, so keep looking for a while,
+  // but only until the user presses a key or a button outside the sidebars, where notes are opened.
+  private showBoxesOnOpen(file: TFile): void {
+    this.stopOpening?.();
+    const documents = new Set<Document>([document]);
+    this.app.workspace.iterateAllLeaves(leaf => { documents.add(leaf.view.containerEl.ownerDocument); });
+    const views = new Set<MarkdownView>();
+    const checked = new WeakMap<EditorView, EditorView["state"]>();
+    const end = Date.now() + OPENING_TIME;
+
+    const check = () => {
+      for (const { view } of this.app.workspace.getLeavesOfType("markdown")) {
+        if (!(view instanceof MarkdownView) || view.file !== file) continue;
+        // Returning to a tab keeps the cursor where the user left it.
+        if (this.openedFiles.get(view) !== file) {
+          this.openedFiles.set(view, file);
+          views.add(view);
+        }
+        if (!views.has(view)) continue;
+        const element = view.contentEl.querySelector<HTMLElement>(".cm-editor");
+        const editorView = element && EditorView.findFromDOM(element);
+        if (!editorView || checked.get(editorView) === editorView.state) continue;
+        checked.set(editorView, editorView.state);
+        if (!editorView.state.field(editorLivePreviewField, false)) continue;
+        const position = positionPastBox(view.editor);
+        // Without scrolling: the top of the note stays in view.
+        if (position) editorView.dispatch({ selection: { anchor: view.editor.posToOffset(position) } });
+      }
+      if (Date.now() >= end) this.stopOpening?.();
+    };
+    const timer = window.setInterval(check, 50);
+    const stopOnInput = (event: Event) => {
+      const target = event.target as Element | null;
+      if (!target?.closest?.(".mod-left-split, .mod-right-split")) stop();
+    };
+    const stop = () => {
+      window.clearInterval(timer);
+      for (const item of documents) {
+        for (const type of ["keydown", "pointerdown"]) item.removeEventListener(type, stopOnInput, true);
+      }
+      this.stopOpening = undefined;
+    };
+    for (const item of documents) {
+      for (const type of ["keydown", "pointerdown"]) item.addEventListener(type, stopOnInput, true);
+    }
+    this.stopOpening = stop;
+    check();
   }
 
   private queueClosingRepair(update: ViewUpdate): void {
