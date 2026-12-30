@@ -1,0 +1,57 @@
+# main の manifest.json のバージョンに対応する Release がなければ作成する。
+# BRAT は Release のタグと添付ファイル（main.js、manifest.json、styles.css）を見て更新する。
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: 公開済みのバージョンか確認する
+        id: check
+        run: |
+          version=$(jq -r .version manifest.json)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "$version" > /dev/null 2>&1; then
+            echo "::notice::$version は公開済みです。更新を配布するには manifest.json などのバージョンを上げてください。"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v6
+        if: steps.check.outputs.exists == 'false'
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: ビルドとテストを行い、添付ファイルを生成する
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          npm ci
+          npm run release
+
+      - name: Release を作成する
+        if: steps.check.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          # CHANGELOG.md の「## <バージョン>」の節をリリースノートにする。
+          awk -v heading="## $VERSION" '/^## /{ found = ($0 == heading); next } found' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          gh release create "$VERSION" "release/$VERSION"/* \
+            --target "$GITHUB_SHA" --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md"

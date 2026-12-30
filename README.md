@@ -6,13 +6,26 @@ Obsidian のコールアウト（`> [!note]` など）にもコピーボタン�
 
 ## インストール
 
-Obsidian 1.15.1 以降に対応します。次の手順で手動インストールできます。
+Obsidian 1.15.1 以降に対応します。
 
-1. Vault の設定フォルダ内に `.obsidian/plugins/copy-box/` を作ります。設定フォルダ名を変更している場合は、そのフォルダ内の `plugins/copy-box/` を使います。
-2. `manifest.json`、`main.js`、`styles.css` を `copy-box/` にコピーします。
-3. Obsidian を再読み込みし、**設定 → コミュニティプラグイン**で **Copy Box** を有効にします。
+### BRAT でインストール・更新する
 
-配布済みの `main.js` を使えば、Node.js のインストールやビルドは不要です。プラグインの利用に外部サービスや通信は不要です。
+[BRAT](https://github.com/TfTHacker/obsidian42-brat) プラグインを使うと、GitHub Releases から Copy Box をインストールし、新しいバージョンに更新できます。
+
+1. コミュニティプラグインから **BRAT** をインストールして有効にします。
+2. コマンドパレットで BRAT の **Plugins: Add a beta plugin for testing (with or without version)** を実行し、`https://github.com/cozy51/obsidian-copy-box` を入力します。バージョンを選ぶ欄では最新版（Latest）を選びます。特定のバージョンを選ぶと、そのバージョンに固定されて更新されません。
+3. 更新するときは、BRAT の **Plugins: Check for updates to all beta plugins and UPDATE** を実行します。BRAT の設定で、起動時に自動で更新することもできます。
+
+手動でインストール済みの場合も、同じ手順で BRAT の管理に切り替えられます。設定（`data.json`）はそのまま残ります。
+
+### 手動でインストールする
+
+1. [Releases](https://github.com/cozy51/obsidian-copy-box/releases/latest) から `manifest.json`、`main.js`、`styles.css` をダウンロードします。
+2. Vault の設定フォルダ内に `.obsidian/plugins/copy-box/` を作ります。設定フォルダ名を変更している場合は、そのフォルダ内の `plugins/copy-box/` を使います。
+3. ダウンロードした3つのファイルを `copy-box/` にコピーします。
+4. Obsidian を再読み込みし、**設定 → コミュニティプラグイン**で **Copy Box** を有効にします。
+
+配布済みの `main.js` を使えば、Node.js のインストールやビルドは不要です。Copy Box 自体は外部サービスや通信を使いません。
 
 ## 使い方
 
@@ -291,6 +304,16 @@ npm run build
 npm test
 npm run release
 ```
+
+### リリース
+
+`main` に変更が入ると、GitHub Actions（`.github/workflows/release.yml`）が `manifest.json` のバージョンを確認します。そのバージョンの Release がまだなければ、ビルドとテストを行い、バージョンと同じ名前のタグ（`v` なし）で Release を作成します。BRAT はこの Release を見て更新します。
+
+更新を配布するときは、次のファイルを変更して `main` にマージします。バージョンを上げないと Release は作成されず、BRAT にも更新が届きません。
+
+- `manifest.json` と `package.json`（`package-lock.json` を含む）の `version`
+- `versions.json`（新しいバージョンと、対応する Obsidian の最低バージョン）
+- `CHANGELOG.md`（`## <バージョン>` の節がリリースノートになります）
 
 ## 動作確認
 
